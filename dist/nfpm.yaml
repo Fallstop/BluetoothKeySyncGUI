@@ -1,0 +1,75 @@
+name: bluetooth-key-sync
+version: "${APP_VERSION}"
+arch: "${APP_ARCH}"
+section: utils
+priority: optional
+maintainer: Jasper M-W <Fallstop@users.noreply.github.com>
+description: Keep Bluetooth devices paired across Linux and Windows on a dual-boot PC
+homepage: https://github.com/Fallstop/BluetoothKeySyncGUI
+license: MIT
+deb:
+  compression: xz
+rpm:
+  compression: xz
+  packager: Bluetooth Key Sync
+  buildhost: linux
+archlinux:
+  packager: Bluetooth Key Sync
+contents:
+  - src: bluetooth-key-sync
+    dst: /usr/bin/bluetooth-key-sync
+    file_info:
+      mode: 0755
+  - src: dist/nz.jmw.bluetooth-key-sync.desktop
+    dst: /usr/share/applications/nz.jmw.bluetooth-key-sync.desktop
+  - src: dist/nz.jmw.bluetooth-key-sync.metainfo.xml
+    dst: /usr/share/metainfo/nz.jmw.bluetooth-key-sync.metainfo.xml
+  - src: dist/logo.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/nz.jmw.bluetooth-key-sync.svg
+  - src: docs/cli.md
+    dst: /usr/share/doc/bluetooth-key-sync/cli.md
+  - src: LICENSE.md
+    dst: /usr/share/licenses/bluetooth-key-sync/LICENSE.md
+  - src: assets/fonts/OFL.txt
+    dst: /usr/share/licenses/bluetooth-key-sync/OFL.txt
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC})
+      - libgcc-s1
+      - libfontconfig1
+      - libxcb1
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libegl1
+      - libvulkan1
+      - bluez
+      - pkexec
+    recommends: [util-linux, udisks2, xdg-desktop-portal, libgl1-mesa-dri]
+  rpm:
+    depends:
+      - glibc >= ${GLIBC}
+      - libgcc
+      - fontconfig
+      - libxcb
+      - libxkbcommon-x11
+      - libwayland-client
+      - libglvnd-egl
+      - vulkan-loader
+      - bluez
+      - polkit
+    recommends: [util-linux, udisks2, xdg-desktop-portal]
+  archlinux:
+    depends:
+      - glibc>=${GLIBC}
+      - libgcc
+      - fontconfig
+      - libxcb
+      - libxkbcommon-x11
+      - wayland
+      - libglvnd
+      - vulkan-icd-loader
+      - bluez
+      - polkit
+    recommends: [bluez-utils, util-linux, udisks2, xdg-desktop-portal]

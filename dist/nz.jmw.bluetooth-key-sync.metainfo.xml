@@ -3,67 +3,65 @@
   <id>nz.jmw.bluetooth-key-sync</id>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
-
   <name>Bluetooth Key Sync</name>
-  <summary>Sync Bluetooth pairing keys between Windows and Linux</summary>
-
+  <summary>Keep Bluetooth devices paired across Linux and Windows</summary>
   <description>
     <p>
-      Bluetooth Key Sync helps dual-boot users avoid re-pairing Bluetooth devices
-      every time they switch between Windows and Linux. It reads pairing keys from
-      a Windows SYSTEM registry hive, lets you visually match devices, and writes
-      the synced keys to your Linux Bluetooth configuration.
+      Use the same headphones, mouse or keyboard after switching operating
+      systems on a dual-boot PC. Choose which pairing to keep for each device,
+      update both systems together and review each change before applying it.
     </p>
-    <p>Features:</p>
-    <ul>
-      <li>Parse Windows SYSTEM registry hive files for Bluetooth pairing keys</li>
-      <li>Scan Linux /var/lib/bluetooth/ configuration</li>
-      <li>Visual device matching on an interactive node canvas</li>
-      <li>Write synced keys to Linux Bluetooth config</li>
-    </ul>
   </description>
-
+  <launchable type="desktop-id">nz.jmw.bluetooth-key-sync.desktop</launchable>
   <categories>
     <category>Utility</category>
-    <category>Settings</category>
-    <category>System</category>
   </categories>
-
-  <keywords>
-    <keyword>bluetooth</keyword>
-    <keyword>dual-boot</keyword>
-    <keyword>pairing</keyword>
-    <keyword>sync</keyword>
-    <keyword>windows</keyword>
-    <keyword>linux</keyword>
-  </keywords>
-
-  <url type="homepage">https://github.com/Fallstop/BluetoothKeySyncGUI</url>
-  <url type="bugtracker">https://github.com/Fallstop/BluetoothKeySyncGUI/issues</url>
-  <url type="vcs-browser">https://github.com/Fallstop/BluetoothKeySyncGUI</url>
-
-  <launchable type="desktop-id">nz.jmw.bluetooth-key-sync.desktop</launchable>
-
   <provides>
     <binary>bluetooth-key-sync</binary>
   </provides>
-
-  <requires>
-    <display_length compare="ge">768</display_length>
-  </requires>
-
-  <branding>
-    <color type="primary" scheme_preference="light">#3b82f6</color>
-    <color type="primary" scheme_preference="dark">#1e40af</color>
-  </branding>
-
+  <url type="homepage">https://github.com/Fallstop/BluetoothKeySyncGUI</url>
+  <url type="bugtracker">https://github.com/Fallstop/BluetoothKeySyncGUI/issues</url>
+  <url type="vcs-browser">https://github.com/Fallstop/BluetoothKeySyncGUI</url>
+  <developer id="nz.jmw">
+    <name>Jasper M-W</name>
+  </developer>
   <releases>
-    <release version="0.1.0" date="2026-03-01">
+    <release version="0.6.0" type="development" date="2026-12-19">
       <description>
-        <p>Initial release.</p>
+        <p>Queue pairing changes for both systems and review them together. Edit device settings before applying, including on new devices. Use the terminal client for interactive sessions, JSON output and undo.</p>
       </description>
     </release>
+    <release version="0.5.1" type="development" date="2026-12-19">
+      <description>
+        <p>Open directly to drive selection. Both the Linux app and the Windows pairing companion use a dark interface.</p>
+      </description>
+    </release>
+    <release version="0.5.0" type="development" date="2026-12-19">
+      <description>
+        <p>Approve Linux access once for the drive and Bluetooth pairings. Unlock BitLocker in the app with a password or recovery key. Open Microsoft’s recovery pages directly from the unlock screen.</p>
+      </description>
+    </release>
+    <release version="0.4.1" type="development" date="2026-12-19">
+      <description>
+        <p>Queue a missing Linux pairing from the device list. Review and apply it together with the other selected changes.</p>
+      </description>
+    </release>
+    <release version="0.4.0" type="development" date="2026-12-19">
+      <description>
+        <p>Copy an existing pairing to the other system, remove it from either system and undo the batch. Windows drives request write access by default after the shutdown check.</p>
+      </description>
+    </release>
+    <release version="0.3.0" type="development" date="2026-12-19">
+      <description>
+        <p>Sync in both directions in one batch. Add missing devices through BlueZ or the Windows pairing app. Pause the new animated circuit in Help.</p>
+      </description>
+    </release>
+    <release version="0.2.0" type="development" date="2026-12-19">
+      <description>
+        <p>Native GPUI interface with Wayland and X11 support.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-03-01"/>
   </releases>
-
-  <content_rating type="oars-1.1" />
+  <content_rating type="oars-1.1"/>
 </component>

@@ -1,0 +1,40 @@
+[package]
+name = "bluetooth-key-sync"
+version = "0.6.0"
+edition = "2024"
+license = "MIT"
+description = "Keep Bluetooth devices paired across Linux and Windows on a dual-boot PC"
+repository = "https://github.com/Fallstop/BluetoothKeySyncGUI"
+publish = false
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:raw-window-handle"]
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+blake3 = "1"
+gpui = { version = "0.3.0", default-features = false, optional = true }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"], optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rpassword = "7"
+shlex = "2"
+tempfile = "3"
+zeroize = { version = "1", features = ["derive"] }
+zbus = "5.19"
+
+[dev-dependencies]
+regf-rs = "0.1.1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

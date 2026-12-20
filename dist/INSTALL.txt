@@ -1,0 +1,33 @@
+Bluetooth Key Sync
+
+Run ./bluetooth-key-sync from this folder.
+
+Run ./install.sh to add it to your applications menu.
+Run ./install.sh --uninstall to remove it. Both commands work without sudo.
+
+Use a Linux desktop with Wayland or X11 and a Vulkan or OpenGL driver.
+Install BlueZ and pkexec with a desktop Polkit agent.
+Automatic detection uses bluetoothctl and lsblk.
+Install UDisks2 and NTFS support for drive mounting, the UDisks2 crypto
+plugin for BitLocker and a file chooser portal for browsing.
+
+Restart Windows into Linux. The app requests write access by default.
+Uncheck Allow writes to this Windows drive to keep it read-only.
+Approve Linux access once for the drive and Bluetooth pairings. On a locked
+drive, choose Unlock & compare and enter the BitLocker password or 48-digit
+recovery key. The account links open in your browser. The app does not save
+your key. Return to Drives or quit to release the drive.
+
+Start with an empty queue. Each arrow points to the system to update.
+Click Add to Linux or Add to Windows to queue a pairing. Click again to
+uncheck it. Open device details to edit Settings or queue a removal on
+either system. Review changes shows the whole queue. Apply changes saves
+it. Keep a wired input device handy when updating Linux.
+
+Windows may still need driver setup. Pair manually offers a separate
+Windows app. Undo covers saved records only.
+
+For the CLI, run ./bluetooth-key-sync --help or ./bluetooth-key-sync shell.
+See docs/cli.md for commands, batch review, device fields and JSON output.
+
+https://github.com/Fallstop/BluetoothKeySyncGUI
