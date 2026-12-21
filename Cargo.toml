@@ -1,6 +1,6 @@
 [package]
 name = "bluetooth-key-sync"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "Keep Bluetooth devices paired across Linux and Windows on a dual-boot PC"

@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Keyway")]
 [assembly: AssemblyDescription("Pair an accessory in Windows")]
-[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyVersion("0.7.0.0")]
 
 namespace KeySync {
     sealed class Accessory {
