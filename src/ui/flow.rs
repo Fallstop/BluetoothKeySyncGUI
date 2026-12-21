@@ -199,6 +199,12 @@ impl Dashboard {
                     self.notice(format!("Removed {n} linked settings from the queue."));
                 }
             }
+            Action::UnqueueCreation(index) => {
+                if index < self.queue.creations.len() {
+                    self.queue.creations.remove(index);
+                }
+                self.leave_empty_review();
+            }
             Action::Manual(row) => self.navigate(Page::Manual(row)),
             Action::ChoosePeer(address) => self.choose_peer(address),
             Action::Pair => self.pair_nearby(),
@@ -536,7 +542,7 @@ impl Dashboard {
                         this.extras = Default::default();
                         this.separate.clear();
                         this.finished = finished;
-                        this.finished_settings = this.queue.settings.len();
+                        this.finished_settings = this.queue.settings.len() + this.queue.creations.len();
                         this.finished_actions = std::mem::take(&mut this.queue.actions);
                         this.restored = task == Busy::Restoring;
                         this.queue.clear();

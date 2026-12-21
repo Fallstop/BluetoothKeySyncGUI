@@ -13,6 +13,11 @@ fn open(write: bool) -> Result<Session> {
     Ok(session)
 }
 
+fn export(report: &Report, path: &Path, options: &str) -> Result<()> {
+    let args = parse(&format!("export-config placeholder.json {options}"))?;
+    export_config(report, path, &args, args.device.as_deref())
+}
+
 fn parse(input: &str) -> Result<Args> {
     let args: Vec<_> = shlex::split(input).unwrap().into_iter().map(OsString::from).collect();
     Args::parse(&args)
@@ -331,7 +336,7 @@ fn configuration_is_portable_and_restores_only_reviewed_settings() -> Result<()>
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("Keyway.json");
     let initial = session.report.clone();
-    export_config(&initial, &path, None, None, true)?;
+    export(&initial, &path, "--json")?;
     let file = std::fs::read_to_string(&path)?;
     let doc: serde_json::Value = serde_json::from_str(&file)?;
     for system in ["linux", "windows"] {
@@ -347,9 +352,11 @@ fn configuration_is_portable_and_restores_only_reviewed_settings() -> Result<()>
     {
         assert!(!file.contains(excluded));
     }
+    assert!(!file.contains("\"keys\"") && !file.contains(&"52".repeat(16)));
+    assert_eq!(doc["version"], 1);
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o077, 0);
-    assert!(export_config(&initial, &path, None, None, false).is_err());
+    assert!(export(&initial, &path, "").is_err());
     let mut batch = Batch::default();
     batch.stage(&initial, &parse("apply --set-windows WH-1000XM5 name=Studio --set-linux WH-1000XM5 alias=Desk --set-linux WH-1000XM5 wake=on")?.changes)?;
     session.sync(batch.plan)?;
@@ -361,12 +368,12 @@ fn configuration_is_portable_and_restores_only_reviewed_settings() -> Result<()>
     execute(&mut session, &mut restore, false, false, true)?;
     assert_eq!(session.report, changed);
     session.sync(restore.plan)?;
-    assert_eq!(Configuration::capture(&session.report).len(), 12);
+    assert_eq!(Configuration::capture(&session.report, false).len(), 12);
     assert_eq!(session.report.pairs, initial.pairs);
     session.undo()?;
     assert_eq!(session.report.pairs, changed.pairs);
     let single = dir.path().join("one.json");
-    export_config(&initial, &single, Some(ToLinux), Some("WH-1000XM5"), false)?;
+    export(&initial, &single, "--os linux --device WH-1000XM5")?;
     let only = Configuration::load(&single)?;
     assert!(only.windows.is_empty() && only.linux.len() == 1 && only.linux[0].name == "WH-1000XM5");
     Ok(())
@@ -378,7 +385,7 @@ fn configuration_files_reject_invalid_inputs_and_do_not_override_user_edits() ->
     let report = open(true)?.report.clone();
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("valid.json");
-    Configuration::capture(&report).save(&path)?;
+    Configuration::capture(&report, false).save(&path)?;
     let text = std::fs::read_to_string(&path)?;
     let invalid = dir.path().join("bad.json");
     for (key, replacement) in [
@@ -398,7 +405,7 @@ fn configuration_files_reject_invalid_inputs_and_do_not_override_user_edits() ->
     let link = dir.path().join("link.json");
     std::os::unix::fs::symlink(&path, &link)?;
     assert!(Configuration::load(&link).is_err());
-    assert!(Configuration::capture(&report).save(&link).is_err());
+    assert!(Configuration::capture(&report, false).save(&link).is_err());
     assert_eq!(std::fs::read_to_string(&path)?, text);
     assert!(Configuration::load(dir.path()).is_err());
     std::fs::File::create(&invalid)?.set_len(9 * 1024 * 1024)?;
@@ -482,5 +489,102 @@ fn a_partial_configuration_matches_both_addresses_and_skips_different_transports
     doc["linux"][2]["settings"] = json!({"friendly-name": null});
     std::fs::write(&path, serde_json::to_vec(&doc)?)?;
     assert!(Configuration::load(&path)?.restore(&before, &queue).is_err());
+    Ok(())
+}
+
+#[test]
+fn pairing_keys_stay_masked_until_asked_for_and_restore_from_a_file() -> Result<()> {
+    use crate::configuration::Configuration;
+    use std::os::unix::fs::PermissionsExt;
+    for bad in ["settings --keys", "review --keys --to-linux Mouse", "undo --keys", "drives --keys"] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    let mut session = open(true)?;
+    let initial = session.report.clone();
+    let id = plan::resolve(&initial, "WH-1000XM5", None)?;
+    let saved = initial.device(id, ToLinux)?;
+    let ltk = saved.settings.values[&Setting::LongTermKey].clone();
+    let hidden = view::device_json(saved, ToLinux, false).to_string();
+    assert!(!hidden.contains(&ltk) && hidden.contains(r#""ltk""#) && hidden.contains("key-size"));
+    assert_eq!(view::device_json(saved, ToLinux, true)["settings"]["ltk"], ltk.as_str());
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Keys.keyway.json");
+    export(&initial, &path, "--keys")?;
+    assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o077, 0);
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(doc["version"], 2);
+    let headphones = &doc["linux"][1];
+    assert_eq!(headphones["keys"]["ltk"], ltk.as_str());
+    assert_eq!(headphones["keys"]["link-key-type"], "4");
+    assert!(headphones["keys"]["local-csrk"].is_null() && headphones["settings"].get("ltk").is_none());
+    assert!(doc["windows"][1]["keys"]["link-key"].is_string());
+
+    // Edit keys from the command line. The review never repeats a whole key.
+    let new = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
+    let mut batch = Batch::default();
+    batch.stage(
+        &initial,
+        &parse(&format!(
+            "apply --set-linux WH-1000XM5 ltk={new} --reset-linux WH-1000XM5 irk
+             --set-windows WH-1000XM5 link-key=0x{new} --remove-linux 'Bose SoundLink'
+             --remove-windows 'Surface Mouse'"
+        ))?
+        .changes,
+    )?;
+    let rows = serde_json::to_string(&view::lines(&batch, &initial)?)?;
+    assert!(!rows.contains(new) && !rows.contains(&ltk) && rows.contains("A1B2…8F90"));
+    assert!(batch.stage(&initial, &parse("review --reset-linux WH-1000XM5 ltk")?.changes).is_err());
+    assert!(batch.stage(&initial, &parse("review --to-linux WH-1000XM5")?.changes).is_ok());
+    assert!(batch.review(&initial).unwrap_err().to_string().contains("before editing its keys"));
+    batch.drop_at(&initial, 1)?;
+    execute(&mut session, &mut batch, true, true, true)?;
+    let edited = session.report.device(id, ToLinux)?;
+    assert_eq!(edited.settings.values[&Setting::LongTermKey], new);
+    assert!(!edited.settings.values.contains_key(&Setting::IdentityKey));
+    assert_eq!(session.report.linux_only.len(), initial.linux_only.len() - 1);
+
+    assert_eq!(session.report.windows_only.len(), initial.windows_only.len() - 1);
+
+    // The file puts back the edited keys and rebuilds both removed pairings.
+    let mut restore = Batch::default();
+    restore.stage(&session.report, &[args::Change::Import(path.clone())])?;
+    assert_eq!((restore.plan.settings.len(), restore.plan.creations.len()), (3, 2));
+    let rows = view::lines(&restore, &session.report)?;
+    let json = serde_json::to_value(&rows)?;
+    assert_eq!((&json[0]["operation"], &json[0]["name"]), (&json!("create"), &json!("Surface Mouse")));
+    assert_eq!((&json[1]["system"], &json[1]["name"]), (&json!("linux"), &json!("Bose SoundLink")));
+    assert!(!json.to_string().contains(&ltk));
+    let mut dropped = restore.clone();
+    dropped.drop_at(&session.report, 1)?;
+    assert!(dropped.plan.creations.len() == 1 && dropped.plan.settings.len() == 3);
+    execute(&mut session, &mut restore, true, true, true)?;
+    assert_eq!(session.report.pairs, initial.pairs);
+    assert_eq!(session.report.linux_only, initial.linux_only);
+    assert_eq!(session.report.windows_only, initial.windows_only);
+    assert_eq!(view::undo_lines(session.report.undo.as_ref().unwrap()).len(), 5);
+    let again = Configuration::load(&path)?.restore(&session.report, &crate::Selection::default())?;
+    assert!(again.plan.is_empty() && again.skipped.is_empty());
+    undo(&mut session, true, true, true)?;
+    assert_eq!(session.report.linux_only.len(), initial.linux_only.len() - 1);
+
+    // Without keys a file can only describe a pairing, never rebuild one.
+    let plain = dir.path().join("Plain.keyway.json");
+    export(&initial, &plain, "")?;
+    let restore =
+        Configuration::load(&plain)?.restore(&session.report, &crate::Selection::default())?;
+    assert!(restore.plan.creations.is_empty());
+    assert!(restore.skipped.values().any(|reason| *reason == "Missing"));
+    let text = std::fs::read_to_string(&path)?;
+    for (from, to) in [
+        (r#""irk": ""#, r#""irk": "0000000000000000000000000000000"#),
+        (r#""key-size": "16""#, r#""key-size": null"#),
+        (r#""settings": {"#, r#""settings": {"ltk": "A1B2C3D4E5F60718293A4B5C6D7E8F90","#),
+        (r#""keys": {"#, r#""keys": {"alias": "Desk","#),
+    ] {
+        assert!(text.contains(from), "{from}");
+        std::fs::write(&plain, text.replacen(from, to, 1))?;
+        assert!(Configuration::load(&plain).is_err(), "{from}");
+    }
     Ok(())
 }

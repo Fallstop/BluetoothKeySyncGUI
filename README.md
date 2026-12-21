@@ -37,7 +37,7 @@ To try a [two-device import](docs/examples/Desk.keyway.json), run `./scripts/try
 
 ## Install
 
-Look for **0.6.0 or newer** in [Releases](https://github.com/Fallstop/BluetoothKeySyncGUI/releases) or download an artifact from a successful [build](https://github.com/Fallstop/BluetoothKeySyncGUI/actions/workflows/build.yml). Choose **x86_64** (amd64) for most PCs or **aarch64** (arm64) for ARM PCs.
+Look for **0.7.0 or newer** in [Releases](https://github.com/Fallstop/BluetoothKeySyncGUI/releases) or download an artifact from a successful [build](https://github.com/Fallstop/BluetoothKeySyncGUI/actions/workflows/build.yml). Choose **x86_64** (amd64) for most PCs or **aarch64** (arm64) for ARM PCs.
 
 - **Portable** — Extract the Linux `.tar.xz`, then run `./bluetooth-key-sync`. Run `./install.sh` to add it to your applications menu. Use `./install.sh --uninstall` to remove the user installation.
 - **System package** — Open the matching `.deb`, `.rpm` or Arch/Manjaro `.pkg.tar.zst` in your package manager.
@@ -128,11 +128,19 @@ Choose **Queue edits** to return to the list, or **Cancel** to discard this draf
 
 Both systems also support cached names, class and appearance. Linux offers nicknames, trust, blocking, wake, connection preferences, icons, hardware IDs and LE timing. Windows supports separate Classic, Low Energy and friendly names. Fields depend on the transport and record. Reconnecting can refresh cached values.
 
+### Pairing keys
+
+Open **Pairing keys** in a device’s settings to see and edit the saved secrets on either system: the Classic link key, the Low Energy long-term key with its key size, EDIV and Rand, the identity resolving key and the signing keys with their counters. Linux also shows the link key type, PIN length, security level and any peripheral-role key. Windows also shows its `AuthReq` bits. Each key shows as a fingerprint until you choose **Show keys**. Lists, review and undo show only a short fingerprint such as `A1B2…E5F6`.
+
+Enter a key as 32 hex digits. Spaces, colons and a `0x` prefix are accepted. The copy icon brings one value over from the other system. A record keeps the kinds of key it was paired with. The identity key, signing keys and `AuthReq` are optional and can be added or removed. To change anything else about a pairing’s shape, remove it and import a file that describes the new one. Key edits use the same review, backup and undo as every other change. Remove a queued sync, addition or removal for the device first, since those copy the other system’s keys.
+
+A wrong key stops the device from reconnecting until you undo the edit or pair again. Anyone who sees these values can connect as the device or decrypt its traffic.
+
 ## Export and import
 
-1. Press **Ctrl+E** from **Devices** or an individual device. Click a name for both sides, a keycap for a whole system or a checkbox for one record. **Ctrl+A** toggles all. **Export JSON** saves current Windows and Linux settings in a new file. Apply any drafts you want included first.
+1. Press **Ctrl+E** from **Devices** or an individual device. Click a name for both sides, a keycap for a whole system or a checkbox for one record. **Ctrl+A** toggles all. **Export JSON** saves current Windows and Linux settings in a new file. Apply any drafts you want included first. Turn on **Pairing keys** to save every key as well. That file can unlock the devices in it, so keep it private. It is readable only by your user.
 2. Open a `.keyway.json` file from your Linux file manager, press **Ctrl+I** or drop the file onto Keyway. If you haven’t compared devices yet, [choose the Windows drive](docs/media/open-config.png). Opening a file never applies changes.
-3. [Choose records to restore](docs/media/import-config.png). Keyway matches the OS, adapter, device address and transport. Missing, incompatible and read-only records are skipped.
+3. [Choose records to restore](docs/media/import-config.png). Keyway matches the OS, adapter, device address and transport. Incompatible and read-only records are skipped. A missing record is skipped too, unless the file holds its keys. Then Keyway offers to create the pairing from the file.
 4. **Review** shows [every proposed change](docs/media/config-review.png) alongside your queue. **Apply changes** saves the batch with the usual backup and undo.
 
 <p align="center">
@@ -145,7 +153,7 @@ The Linux installer registers the `.keyway.json` file type. With the portable bu
 
 ## Use the CLI
 
-The same executable works without a display. Use the [command guide](docs/cli.md) for exact selectors, all 22 setting names, scripting and JSON output.
+The same executable works without a display. Use the [command guide](docs/cli.md) for exact selectors, all 43 setting and key names, scripting and JSON output.
 
 ```sh
 bluetooth-key-sync list

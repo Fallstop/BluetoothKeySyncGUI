@@ -1,5 +1,5 @@
 //! The two columns select independent saved records. An import becomes
-//! ordinary preference edits, so it shares review, queue removal and undo.
+//! ordinary edits and new pairings, so it shares review, queue removal and undo.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -14,6 +14,7 @@ use super::{
     theme::{BLUE, GOLD, NAVY},
 };
 use crate::{
+    Creation,
     Direction::{self, ToLinux, ToWindows},
     Id, Report, Selection, SettingEdit,
     configuration::Configuration,
@@ -33,6 +34,7 @@ pub(super) enum FileAction {
     Device(Id),
     Record(Direction, Id),
     All,
+    Keys,
     Save,
     Review,
 }
@@ -57,8 +59,9 @@ impl ImportFile {
 }
 
 enum Mode {
-    Export(Configuration),
-    Import(Vec<SettingEdit>),
+    /// The snapshot always holds the keys. The switch decides if they are saved.
+    Export(Configuration, bool),
+    Import(Vec<SettingEdit>, Vec<Creation>),
 }
 
 struct Entry {
@@ -109,16 +112,21 @@ impl Sheet {
         let (mode, available, skipped) = if import {
             let mut result = file.restore(report, queue)?;
             let edits = result.plan.settings.split_off(queue.settings.len());
-            let enabled: BTreeSet<_> = edits.iter().map(|e| (e.target, e.id)).collect();
-            (Mode::Import(edits), enabled, result.skipped)
+            let creations = result.plan.creations.split_off(queue.creations.len());
+            let enabled: BTreeSet<_> = edits
+                .iter()
+                .map(|e| (e.target, e.id))
+                .chain(creations.iter().map(|c| (c.target, c.id)))
+                .collect();
+            (Mode::Import(edits, creations), enabled, result.skipped)
         } else {
-            (Mode::Export(file), names.keys().copied().collect(), BTreeMap::new())
+            (Mode::Export(file, false), names.keys().copied().collect(), BTreeMap::new())
         };
         Ok(Self { mode, rows, selected: available.clone(), available, names, skipped })
     }
 
     pub(super) fn importing(&self) -> bool {
-        matches!(self.mode, Mode::Import(_))
+        matches!(self.mode, Mode::Import(..))
     }
 
     pub(super) fn totals(&self, os: Direction) -> (usize, usize) {
@@ -142,10 +150,18 @@ impl Sheet {
 
     fn edits(&self) -> impl Iterator<Item = &SettingEdit> {
         let changes = match &self.mode {
-            Mode::Import(edits) => edits.as_slice(),
-            Mode::Export(_) => &[],
+            Mode::Import(edits, _) => edits.as_slice(),
+            Mode::Export(..) => &[],
         };
         changes.iter().filter(|e| self.selected.contains(&(e.target, e.id)))
+    }
+
+    fn creations(&self) -> impl Iterator<Item = &Creation> {
+        let pairings = match &self.mode {
+            Mode::Import(_, creations) => creations.as_slice(),
+            Mode::Export(..) => &[],
+        };
+        pairings.iter().filter(|c| self.selected.contains(&(c.target, c.id)))
     }
 }
 
@@ -154,7 +170,7 @@ impl Dashboard {
         use FileAction::*;
         match action {
             Open(item) => {
-                let mut file = Configuration::capture(&self.report);
+                let mut file = Configuration::capture(&self.report, true);
                 if let Some(item) = item {
                     let (d, p) = self.entry(item);
                     file.retain(|_, id| {
@@ -187,9 +203,15 @@ impl Dashboard {
                         self.motion.tap(side);
                     }
                     All => sheet.toggle(None, None),
+                    Keys => {
+                        if let Mode::Export(_, keys) = &mut sheet.mode {
+                            *keys = !*keys;
+                        }
+                    }
                     Review if !sheet.selected.is_empty() => {
                         let mut plan = self.queue.clone();
                         plan.settings.extend(sheet.edits().cloned());
+                        plan.creations.extend(sheet.creations().cloned());
                         if let Err(e) = self.extras.validate(&self.report, &plan) {
                             self.notice(e);
                             return;
@@ -198,9 +220,12 @@ impl Dashboard {
                         self.navigate(Page::Review);
                     }
                     Save if !sheet.selected.is_empty() => {
-                        let Mode::Export(file) = &sheet.mode else { return };
+                        let Mode::Export(file, keys) = &sheet.mode else { return };
                         let mut selected = file.clone();
                         selected.retain(|os, id| sheet.selected.contains(&(os, id)));
+                        if !keys {
+                            selected.strip_keys();
+                        }
                         self.save_configuration(selected, cx);
                     }
                     _ => {}
@@ -312,6 +337,10 @@ impl Dashboard {
     pub(super) fn configuration_page(&self, cx: &Context<Self>) -> Div {
         let Some(sheet) = &self.config else { return column() };
         let importing = sheet.importing();
+        let with_keys = match sheet.mode {
+            Mode::Export(_, keys) => Some(keys),
+            Mode::Import(..) => None,
+        };
         let p = self.palette;
         let width = if self.compact { 102. } else { 120. };
         let all = sheet.selected.len() == sheet.available.len();
@@ -326,6 +355,21 @@ impl Dashboard {
                     Action::Config(FileAction::All),
                     cx,
                 ))
+            })
+            .when_some(with_keys, |el, on| {
+                let tip = "Save link keys, long-term keys and identity keys in the file";
+                el.child(
+                    self.hit("file-keys", "Include pairing keys", Action::Config(FileAction::Keys), cx)
+                        .role(Role::Switch)
+                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                        .h(px(36.))
+                        .px(px(8.))
+                        .gap(px(9.))
+                        .flex_none()
+                        .child(self.toggle("file-keys-knob", on))
+                        .child(self.subtle(if self.compact { "Keys" } else { "Pairing keys" })),
+                )
             })
             .child(spacer());
         for os in SYSTEMS {
@@ -456,6 +500,10 @@ impl Dashboard {
         }
         let (title, go, glyph, action, caption) = if importing {
             let mut caption = count(sheet.edits().count(), "edit");
+            let pairings = sheet.creations().count();
+            if pairings > 0 {
+                caption.push_str(&format!(" · {}", count(pairings, "new pairing")));
+            }
             if !sheet.skipped.is_empty() {
                 caption.push_str(&format!(" · {} skipped", sheet.skipped.len()));
             } else if sheet.available.is_empty() {
@@ -468,7 +516,12 @@ impl Dashboard {
                 "Export JSON",
                 Icon::Export,
                 FileAction::Save,
-                count(sheet.selected.len(), "record"),
+                match with_keys {
+                    Some(true) => {
+                        format!("{} · keep this file private", count(sheet.selected.len(), "record"))
+                    }
+                    _ => count(sheet.selected.len(), "record"),
+                },
             )
         };
         column()
@@ -493,7 +546,13 @@ impl Dashboard {
                 self.bottom()
                     .child(self.text_button("Back", Some(Icon::Back), Action::Back, cx))
                     .child(spacer())
-                    .child(self.subtle(caption).min_w(px(0.)).truncate().mr(px(6.)))
+                    .child(
+                        self.subtle(caption)
+                            .min_w(px(0.))
+                            .truncate()
+                            .mr(px(6.))
+                            .when(with_keys == Some(true), |el| el.text_color(p.warn)),
+                    )
                     .when(!importing || !sheet.available.is_empty(), |el| {
                         el.child(self.primary(
                             go,
@@ -528,7 +587,7 @@ mod tests {
         };
         let report = &session.report;
         let queue = Selection::default();
-        let mut sheet = Sheet::new(Configuration::capture(report), report, &queue, false)?;
+        let mut sheet = Sheet::new(Configuration::capture(report, true), report, &queue, false)?;
         let both = report.pairs[0].windows.id;
         let one = report.windows_only[0].id;
         assert_eq!(sheet.rows.len(), 8);
@@ -556,7 +615,7 @@ mod tests {
             anyhow::bail!("Unexpected unlock prompt");
         };
         let mut report = session.report.clone();
-        let file = Configuration::capture(&report);
+        let file = Configuration::capture(&report, false);
         let pair = &mut report.pairs[0];
         let id = pair.windows.id;
         pair.linux.settings.values.insert(Setting::Alias, "Desk".into());

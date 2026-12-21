@@ -128,7 +128,7 @@ jobs:
             xvfb xauth xdotool imagemagick tesseract-ocr util-linux \
             libegl1 libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core
           ./scripts/check-cli.sh
-          timeout 300 ./scripts/check-ui.sh
+          timeout 480 ./scripts/check-ui.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}

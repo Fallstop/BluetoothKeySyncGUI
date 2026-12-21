@@ -165,6 +165,7 @@ impl Dashboard {
             Action::Back => "page-back",
             Action::PauseMotion => "motion-setting",
             Action::SelectAll => "select-all",
+            Action::Edit(super::advanced::Edit::Reveal) => "reveal-keys",
             _ => label,
         };
         self.hit(id, label, action, cx)

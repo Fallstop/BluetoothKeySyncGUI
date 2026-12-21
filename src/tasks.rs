@@ -83,13 +83,13 @@ impl Extras {
         self.review(&session.report, &selection)?;
         let mut result = Outcome::default();
         if !selection.is_empty() {
+            let linux = crate::Direction::ToLinux;
             let imports: Vec<_> = selection
                 .actions
                 .iter()
-                .filter(|a| {
-                    a.operation == crate::Operation::Add && a.target == crate::Direction::ToLinux
-                })
+                .filter(|a| a.operation == crate::Operation::Add && a.target == linux)
                 .map(|a| a.id)
+                .chain(selection.creations.iter().filter(|c| c.target == linux).map(|c| c.id))
                 .collect();
             let mut receipt = session.sync(selection)?;
             if !imports.is_empty() && !radio::loaded(&imports) {

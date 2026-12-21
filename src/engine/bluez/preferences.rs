@@ -1,6 +1,6 @@
-//! Strict allowlist of non-secret preferences. Rewriting a setting changes
-//! only its own line. Unrecognized groups and pairing material stay verbatim.
-use super::{BAD, Fields, MAX_INFO, display_name, parse};
+//! Strict allowlist of named fields. Rewriting one changes only its own line.
+//! Unrecognized groups, and every key that was not edited, stay verbatim.
+use super::{BAD, Fields, MAX_INFO, display_name, keys, parse, properties};
 use crate::{Address, Setting, SettingEdit, Settings, Values};
 use Setting::*;
 use anyhow::{Context, Result, ensure};
@@ -27,7 +27,7 @@ fn location(field: Setting) -> Option<(&'static str, &'static str)> {
         Latency => ("ConnectionParameters", "Latency"),
         Timeout => ("ConnectionParameters", "Timeout"),
         AddressType => ("General", "AddressType"),
-        DeviceAddress | FriendlyName | LeName => return None,
+        _ => return None,
     })
 }
 
@@ -52,11 +52,6 @@ pub(super) fn read(fields: &Fields<'_>, duplicate: bool) -> Settings {
         };
         settings.values.insert(field, decoded);
     }
-    for (key, label) in [("Type", "Classic key type"), ("PINLength", "PIN length")] {
-        if let Some(n) = fields.get(&("LinkKey", key)).and_then(|v| v.parse::<u8>().ok()) {
-            settings.facts.push((label.into(), n.to_string()));
-        }
-    }
     settings
 }
 
@@ -69,8 +64,7 @@ fn encode(field: Setting, text: &str) -> Result<String> {
     })
 }
 
-fn update(info: &mut String, edit: &SettingEdit) -> Result<()> {
-    let (section, key) = location(edit.field).context(BAD)?;
+fn update(info: &mut String, section: &str, key: &str, value: Option<&str>) -> Result<()> {
     let eol = if info.contains("\r\n") { "\r\n" } else { "\n" };
     let mut inside = false;
     let mut offset = 0;
@@ -88,17 +82,16 @@ fn update(info: &mut String, edit: &SettingEdit) -> Result<()> {
         }
         offset += raw.len();
     }
-    match (span, &edit.value) {
-        (Some(range), Some(v)) => {
+    match (span, value) {
+        (Some(range), Some(value)) => {
             let raw = &info[range.clone()];
             let left = range.start + raw.find('=').context(BAD)? + 1;
             let right = range.start + raw.trim_end_matches(['\r', '\n']).len();
-            info.replace_range(left..right, &encode(edit.field, v)?);
+            info.replace_range(left..right, value);
         }
         (Some(range), None) => info.replace_range(range, ""),
         (None, None) => anyhow::bail!(BAD),
-        (None, Some(v)) => {
-            let value = encode(edit.field, v)?;
+        (None, Some(value)) => {
             let at = start.unwrap_or(info.len());
             let mut line = String::new();
             if at != 0 && !info[..at].ends_with('\n') {
@@ -138,11 +131,47 @@ fn remove_empty_group(info: &mut String, name: &str) {
     }
 }
 
+fn has_group(info: &str, name: &str) -> bool {
+    info.lines()
+        .any(|line| line.trim().strip_prefix('[').and_then(|v| v.strip_suffix(']')) == Some(name))
+}
+
+/// A pairing field can live in more than one group. Keep the groups a record
+/// already has in step, and write every name for a field that is new.
+fn write(info: &mut String, edit: &SettingEdit) -> Result<()> {
+    let (sections, key) = match keys::location(edit.field) {
+        Some(place) => place,
+        None => {
+            let (section, key) = location(edit.field).context(BAD)?;
+            return update(info, section, key, encoded(edit)?.as_deref());
+        }
+    };
+    let value = encoded(edit)?;
+    let present: Vec<_> = sections.iter().copied().filter(|s| has_group(info, s)).collect();
+    let mut found = value.is_some();
+    for section in if present.is_empty() { sections.to_vec() } else { present } {
+        let saved = properties(info).any(|(group, name, _)| group == section && name == key);
+        if value.is_some() || saved {
+            update(info, section, key, value.as_deref())?;
+            found = true;
+        }
+    }
+    ensure!(found, BAD);
+    Ok(())
+}
+
+fn encoded(edit: &SettingEdit) -> Result<Option<String>> {
+    edit.value.as_deref().map(|text| encode(edit.field, text)).transpose()
+}
+
+/// `keys` is the pairing material the result must hold. Without it, an edit
+/// must leave every key exactly as it was.
 pub(in crate::engine) fn apply(
     info: &str,
     address: Address,
     edits: &[&SettingEdit],
     expected: &Values,
+    keys: Option<&Values>,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let before = parse(info, address)?.context(BAD)?;
     let mut after = Zeroizing::new(String::with_capacity(info.len() + edits.len() * 512));
@@ -155,7 +184,7 @@ pub(in crate::engine) fn apply(
         if edit.field == AddressType {
             random = Some(edit.value.as_deref() == Some("static"));
         }
-        update(&mut after, edit)?;
+        write(&mut after, edit)?;
     }
     for (keys, group) in [(Setting::TIMING, "ConnectionParameters"), (Setting::HARDWARE, "DeviceID")] {
         if edits.iter().any(|e| keys.contains(&e.field))
@@ -164,16 +193,22 @@ pub(in crate::engine) fn apply(
             remove_empty_group(&mut after, group);
         }
     }
+    if edits.iter().any(|e| e.field.is_key()) {
+        for group in keys::SECTIONS {
+            remove_empty_group(&mut after, group);
+        }
+    }
     ensure!(after.len() <= MAX_INFO as usize, BAD);
     let result = parse(&after, address)?.context(BAD)?;
+    let unchanged = result.keys == before.keys
+        && result.classic == before.classic
+        && result.le == before.le
+        && result.identity == before.identity
+        && result.peripheral_only == before.peripheral_only;
     ensure!(
         result.settings.values == *expected
-            && result.classic == before.classic
-            && result.le == before.le
-            && result.identity == before.identity
             && result.random == random
-            && result.peripheral_only == before.peripheral_only
-            && result.settings.facts == before.settings.facts,
+            && keys.map_or(unchanged, |keys| result.keys == *keys),
         super::super::VERIFY
     );
     Ok(Zeroizing::new(after.as_bytes().to_vec()))

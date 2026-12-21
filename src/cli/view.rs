@@ -61,6 +61,7 @@ fn setting_type(field: Setting) -> String {
         Control::Switch => "on | off".into(),
         Control::Choice(choices) => choices.iter().map(|(v, _)| *v).collect::<Vec<_>>().join(" | "),
         Control::Number(low, high) => format!("{low}–{high}"),
+        Control::Key => "32 hex digits".into(),
     }
 }
 pub(super) fn settings(machine: bool) {
@@ -72,22 +73,26 @@ pub(super) fn settings(machine: bool) {
         })
         .collect::<Vec<_>>();
     output(machine, json!({"settings":data}), || {
-        println!("{:<14} {:<12} Meaning", "Field", "Input");
+        println!("{:<19} {:<13} Meaning", "Field", "Input");
         for field in Setting::ALL {
             let input = setting_type(field);
-            if input.chars().count() > 12 {
-                println!("{:<14} {input}", field.key());
-                println!("{:27} {}", "", field.hint());
+            if input.chars().count() > 13 {
+                println!("{:<19} {input}", field.key());
+                println!("{:33} {}", "", field.hint());
             } else {
-                println!("{:<14} {input:<12} {}", field.key(), field.hint());
+                println!("{:<19} {input:<13} {}", field.key(), field.hint());
             }
         }
         println!("\nUse show DEVICE for each system’s fields. Numbers accept decimal or 0x hex.");
     });
 }
 
-fn device_json(device: &Device, target: Direction) -> Value {
+/// Without `keys`, the 128-bit values stay out of the output entirely.
+pub(super) fn device_json(device: &Device, target: Direction, keys: bool) -> Value {
     let fields: Vec<_> = Setting::ALL.into_iter().filter(|k| k.supports(target, device)).collect();
+    let mut device = device.clone();
+    device.settings.values.retain(|field, _| keys || !field.is_secret());
+    let device = &device;
     json!({"adapter":device.id.adapter.to_string(),"address":device.id.address.to_string(),
         "selector":format!("{}/{}",device.id.adapter,device.id.address),"system":side(target),
         "name":device.label(),"transport":device.transport.label(),"problem":device.problem,
@@ -95,10 +100,11 @@ fn device_json(device: &Device, target: Direction) -> Value {
         "settings_issue":device.settings.unavailable,"details":device.settings.facts})
 }
 
-pub(super) fn list(report: &Report, machine: bool) {
+pub(super) fn list(report: &Report, machine: bool, keys: bool) {
     if !machine {
         return print_devices(report, |_| None);
     }
+    let device_json = |device: &Device, target| device_json(device, target, keys);
     let pair_json = |p: &crate::Pair| {
         json!({"windows":device_json(&p.windows,ToWindows),
         "linux":device_json(&p.linux,ToLinux),"changes":p.changes,"blocked":p.blocked,
@@ -154,8 +160,9 @@ pub(super) fn print_devices(report: &Report, mut number: impl FnMut(Id) -> Optio
     }
 }
 
-pub(super) fn show(report: &Report, selector: &str, machine: bool) -> Result<()> {
+pub(super) fn show(report: &Report, selector: &str, machine: bool, keys: bool) -> Result<()> {
     let id = resolve(report, selector, None)?;
+    let device_json = |device: &Device, target| device_json(device, target, keys);
     let entries: Vec<_> = [ToWindows, ToLinux]
         .into_iter()
         .filter_map(|os| report.device(id, os).ok().map(|d| (os, d)))
@@ -183,7 +190,11 @@ pub(super) fn show(report: &Report, selector: &str, machine: bool) -> Result<()>
                 println!("  {message}");
             }
             for k in Setting::ALL.into_iter().filter(|k| k.supports(os, d)) {
-                let value = k.display(d.settings.values.get(&k).map(String::as_str));
+                let saved = d.settings.values.get(&k).map(String::as_str);
+                let value = match saved {
+                    Some(key) if keys && k.is_secret() => key.to_owned(),
+                    _ => k.display(saved),
+                };
                 println!("  {:<21} {value}", k.key());
             }
             if !d.settings.facts.is_empty() {
@@ -236,7 +247,12 @@ fn preference(device: &Device, edit: &SettingEdit, undo: bool) -> Line {
     );
     let mut row = line("set", edit.target, edit.id, device.label(), detail);
     row.field = Some(key);
-    row.values = Some(values);
+    // A review names a key by its fingerprint. `show --keys` prints all of it.
+    row.values = Some(if key.is_secret() {
+        values.map(|value| value.map(|v| key.display(Some(&v))))
+    } else {
+        values
+    });
     row
 }
 
@@ -285,6 +301,16 @@ pub(super) fn lines(batch: &Batch, report: &Report) -> Result<Vec<Line>> {
             device.transport.label().into(),
         ));
     }
+    for creation in &batch.plan.creations {
+        let device = creation.device();
+        rows.push(line(
+            "create",
+            creation.target,
+            creation.id,
+            device.label(),
+            format!("{} · from the imported file", device.transport.label()),
+        ));
+    }
     for edit in &batch.plan.settings {
         rows.push(preference(report.editable(&batch.plan, edit.id, edit.target)?, edit, false));
     }
@@ -325,6 +351,9 @@ pub(super) fn undo_lines(history: &History) -> Vec<Line> {
             device.label(),
             String::new(),
         ));
+    }
+    for (device, target) in &history.creations {
+        rows.push(line("remove", *target, device.id, device.label(), "Created from a file".into()));
     }
     for (device, edit) in &history.settings {
         rows.push(preference(device, edit, true));

@@ -164,7 +164,8 @@ impl Batch {
             Set(selector, target, field, value) => {
                 let id = resolve_planned(report, selector, Some(*target), Some(plan))?;
                 let device = report.editable(plan, id, *target)?;
-                if let Some(reason) = &device.settings.unavailable {
+                // Keys live with the pairing, not in the shared display cache.
+                if let Some(reason) = device.settings.unavailable.as_ref().filter(|_| !field.is_key()) {
                     anyhow::bail!("{reason}");
                 }
                 ensure!(
@@ -193,7 +194,7 @@ impl Batch {
                 let restore = crate::configuration::Configuration::load(path)?.restore(report, plan)?;
                 ensure!(
                     restore.plan.len() > plan.len(),
-                    "No settings to restore. {} unchanged, {} unavailable.",
+                    "Nothing to restore. {} unchanged, {} unavailable.",
                     restore.unchanged,
                     restore.skipped.len()
                 );
@@ -227,6 +228,11 @@ impl Batch {
             return Ok(());
         }
         i -= self.plan.actions.len();
+        if i < self.plan.creations.len() {
+            self.plan.creations.remove(i);
+            return Ok(());
+        }
+        i -= self.plan.creations.len();
         if i < self.plan.settings.len() {
             // A shell user may still be typing a group one field at a time.
             // Preserve partial drafts and keep a complete queue valid.

@@ -136,12 +136,23 @@ fn rolls_back_a_partially_applied_linux_batch() -> Result<()> {
 }
 
 #[test]
-fn public_report_does_not_serialize_pairing_material() -> Result<()> {
+fn reports_carry_pairing_keys_but_never_print_them() -> Result<()> {
     let (work, _temp) = fixtures::create()?;
     let wire = serde_json::to_string(&work.report)?;
-    assert!(!wire.contains(&"15".repeat(16)));
-    assert!(!wire.contains("LTK") && !wire.contains("Key="));
-    assert!(!wire.contains("EDiv") && !wire.contains("Rand"));
+    assert!(wire.contains(&"15".repeat(16)));
+    let printed = format!("{:?}", work.report);
+    let mut secrets = 0;
+    for side in [Direction::ToWindows, Direction::ToLinux] {
+        for device in work.report.devices(side) {
+            for (field, value) in &device.settings.values {
+                if field.is_secret() {
+                    secrets += 1;
+                    assert!(!printed.contains(value.as_str()), "{field:?}");
+                }
+            }
+        }
+    }
+    assert!(secrets > 8);
     Ok(())
 }
 

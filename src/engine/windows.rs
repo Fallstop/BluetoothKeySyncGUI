@@ -1,6 +1,7 @@
 //! Existing pairings use fixed-width updates. Explicit additions and
 //! removals are staged separately against the selected control set.
 mod identity;
+mod keys;
 mod manage;
 mod preferences;
 use std::collections::BTreeMap;
@@ -249,6 +250,7 @@ impl Windows {
             let slots = self.slots.entry(id).or_default();
             match binary(&item) {
                 Ok(key) if slots.classic.is_none() => {
+                    bond.keys.insert(crate::Setting::LinkKey, key.hex());
                     bond.classic = Some(key);
                     slots.classic = Some(item.offset);
                 }
@@ -261,7 +263,11 @@ impl Windows {
             let id = Id { adapter, address };
             let bond = self.inventory.entries.entry(id).or_default();
             let slots = self.slots.entry(id).or_default();
-            if child.values().and_then(|v| read_le(&v, bond, slots)).is_err() {
+            let read = child.values().and_then(|values| {
+                keys::read(&values, &mut bond.keys, &mut bond.facts);
+                read_le(&values, bond, slots)
+            });
+            if read.is_err() {
                 bond.issue = Some(BAD_RECORD);
             }
         }

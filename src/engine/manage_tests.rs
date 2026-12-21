@@ -370,7 +370,12 @@ fn rollback_of_structural_changes_restores_every_touched_store() -> Result<()> {
     let deleted = remove.before.clone();
     let add = engine.directory_edit(action(8, ToLinux, Add))?;
     let mut edits = vec![remove, add];
-    edits.extend(engine.registry_edits(&[], &plan(&[action(2, ToWindows, Remove)]), &mut staged)?);
+    edits.extend(engine.registry_edits(
+        &[],
+        &plan(&[action(2, ToWindows, Remove)]),
+        &[],
+        &mut staged,
+    )?);
     assert!(edits.len() > 5);
     let last = edits.last_mut().unwrap();
     last.before[0] ^= 1;
@@ -605,7 +610,7 @@ fn virtual_radio_round_trip() -> Result<()> {
     println!("Verified address correction and exact undo on both systems");
 
     let path = PathBuf::from("/fixture/Devices.keyway.json");
-    Configuration::capture(&engine.report).save(&path)?;
+    Configuration::capture(&engine.report, false).save(&path)?;
     let mut names = Selection::default();
     for (side, field) in [(ToLinux, Setting::Alias), (ToWindows, Setting::FriendlyName)] {
         names.stage_setting(engine.report.device(id, side)?, side, field, Some("Test accessory"))?;

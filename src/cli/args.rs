@@ -15,10 +15,10 @@ pub const HELP: &str = r#"Keyway
 Inspect
   drives                                Find Windows drives and SYSTEM files
   list                                  Compare devices on the two systems
-  show DEVICE                           Inspect both records and editable settings
+  show DEVICE [--keys]                  Inspect both records and editable settings
   settings                              List setting names and accepted values
   export-config FILE.json               Save both systems’ settings
-    [--os linux|windows] [--device DEVICE]
+    [--os linux|windows] [--device DEVICE] [--keys]
   nearby DEVICE                         Scan for a Windows accessory in pairing mode
   --check [PATH]                        Check local support or count Windows pairings
 
@@ -37,19 +37,21 @@ Changes can be combined in any order
   --add-windows DEVICE                  Copy a Linux pairing to Windows
   --remove-linux DEVICE                 Forget only the Linux pairing
   --remove-windows DEVICE               Forget only the Windows pairing
-  --set-linux DEVICE FIELD=VALUE        Edit a Linux preference
-  --set-windows DEVICE FIELD=VALUE      Edit the Windows cache
-  --reset-linux DEVICE FIELD            Remove a saved override
-  --reset-windows DEVICE FIELD          Remove a cached field
+  --set-linux DEVICE FIELD=VALUE        Edit a Linux preference or pairing key
+  --set-windows DEVICE FIELD=VALUE      Edit the Windows cache or a pairing key
+  --reset-linux DEVICE FIELD            Remove a saved override or optional key
+  --reset-windows DEVICE FIELD          Remove a cached field or optional key
   --pair-linux DEVICE NEARBY_ADDRESS    Request live pairing after saved changes
   --pair-linux-pin DEVICE ADDRESS       Prompt for a PIN if the device asks
   --save-windows FILE.exe               Save the Windows pairing app
-  --import-config FILE.json             Restore settings on matching records
+  --import-config FILE.json             Restore settings and keys on matching records,
+                                        and create missing pairings the file has keys for
 
 Options
   -d, --drive PATH                      Mounted folder, SYSTEM file or listed volume
   --read-only                           Disallow Windows writes
   --json                                Machine-readable output
+  --keys                                Print or export full pairing keys (list, show, export-config)
   -y, --yes                             Confirm apply or undo --apply without a prompt
   --verbatim-password                   Treat a 48-digit password literally
   -h, --help                            Show this guide
@@ -57,6 +59,8 @@ Options
 
 DEVICE is an exact name, MAC address or ADAPTER/MAC. Quote names with spaces.
 A single detected drive is selected automatically. Unlock prompts use the terminal.
+Pairing keys are shown as a short fingerprint unless --keys is given. A file exported
+with --keys can unlock these devices. Keep it private.
 
 Examples
   bluetooth-key-sync list --json
@@ -101,6 +105,7 @@ pub(super) struct Args {
     pub changes: Vec<Change>,
     pub read_only: bool,
     pub json: bool,
+    pub keys: bool,
     pub yes: bool,
     pub restore: bool,
     pub verbatim: bool,
@@ -170,6 +175,10 @@ impl Args {
                 }
                 "--json" => {
                     options.json = true;
+                    continue;
+                }
+                "--keys" => {
+                    options.keys = true;
                     continue;
                 }
                 "--yes" | "-y" => {
@@ -248,6 +257,10 @@ impl Args {
             ensure!(options.export_file.is_some(), "Choose a .json file for the export.");
             options.read_only = true;
         }
+        ensure!(
+            !options.keys || matches!(options.command, List | Show | ExportConfig),
+            "Use --keys with list, show or export-config."
+        );
         ensure!(!options.restore || options.command == Undo, "Use --apply only with undo.");
         ensure!(
             !options.yes || options.command == Apply || options.restore,

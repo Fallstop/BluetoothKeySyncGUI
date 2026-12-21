@@ -2,6 +2,7 @@
 mod backup;
 mod bluez;
 mod bond;
+mod create;
 mod directory;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -79,6 +80,11 @@ impl Engine {
         let linux = bluez::inventory(&site.root)?;
         let mut report = bond::report(&windows.inventory, &linux);
         manage::annotate(&mut report, &windows, &linux, &site.root);
+        for (side, inventory) in
+            [(Direction::ToWindows, &windows.inventory), (Direction::ToLinux, &linux)]
+        {
+            report.adapters.extend(inventory.adapters.iter().map(|adapter| (side, *adapter)));
+        }
         if !writable(&site.file)? {
             report.read_only = Some(READ_ONLY.into());
         }
@@ -128,12 +134,12 @@ impl Engine {
             let target = Direction::ToLinux;
             let changes: Vec<_> =
                 plan.settings.iter().filter(|e| e.target == target && e.id == id).collect();
-            let expected = self.report.editable(plan, id, target)?.settings.edited_preferences(
-                &plan.settings,
-                id,
-                target,
-            );
+            let device = self.report.editable(plan, id, target)?;
+            let (expected, keys) = crate::split(device.settings.edited(&plan.settings, id, target));
+            // Review keeps key edits off a record that is also synced or added.
+            let keys = changes.iter().any(|e| e.field.is_key()).then_some(&keys);
             if plan.adding(id, target) {
+                ensure!(keys.is_none(), STALE);
                 let edit = edits
                     .iter_mut()
                     .find(|e| match e.target {
@@ -148,8 +154,8 @@ impl Engine {
                 } else {
                     edit.after.as_slice()
                 };
-                let updated =
-                    bluez::apply_settings(std::str::from_utf8(info)?, id.address, &changes, &expected)?;
+                let text = std::str::from_utf8(info)?;
+                let updated = bluez::apply_settings(text, id.address, &changes, &expected, None)?;
                 edit.after = if directory {
                     directory::new_device(std::str::from_utf8(&updated)?)
                 } else {
@@ -162,18 +168,19 @@ impl Engine {
             if let Some(edit) =
                 edits.iter_mut().find(|e| matches!(e.target,Target::Linux{from,..} if from == id))
             {
-                ensure!(edit.before.as_slice() == original.as_bytes(), STALE);
+                ensure!(edit.before.as_slice() == original.as_bytes() && keys.is_none(), STALE);
                 let Target::Linux { to, .. } = edit.target else { unreachable!() };
                 edit.after = bluez::apply_settings(
                     std::str::from_utf8(&edit.after)?,
                     to.address,
                     &changes,
                     &expected,
+                    None,
                 )?;
             } else {
                 let to = plan.destination(id, target)?;
                 store::check_move(&self.site.root, id, to)?;
-                let after = bluez::apply_settings(&original, to.address, &changes, &expected)?;
+                let after = bluez::apply_settings(&original, to.address, &changes, &expected, keys)?;
                 edits.push(Edit {
                     target: Target::Linux { from: id, to },
                     before: Zeroizing::new(original.as_bytes().to_vec()),
@@ -257,7 +264,8 @@ impl Engine {
 
     pub fn sync(&mut self, selection: Selection) -> Result<Receipt> {
         let pairs = self.report.review(&selection)?;
-        self.check_imports(&selection.actions)?;
+        let created = self.created(&selection.creations)?;
+        self.check_imports(&selection, &created)?;
         let (linux, windows): (Vec<_>, Vec<_>) =
             pairs.into_iter().partition(|pair| selection.target(pair.link()) == Direction::ToLinux);
         self.transaction(&selection, || {
@@ -271,8 +279,13 @@ impl Engine {
                     edits.push(self.directory_edit(*action)?);
                 }
             }
+            for (creation, source) in selection.creations.iter().zip(&created) {
+                if creation.target == Direction::ToLinux {
+                    edits.push(self.create_linux(creation, source)?);
+                }
+            }
             self.prepare_settings(&selection, &mut edits)?;
-            edits.extend(self.registry_edits(&windows, &selection, &mut bytes)?);
+            edits.extend(self.registry_edits(&windows, &selection, &created, &mut bytes)?);
             let after = digest(&bytes);
             drop(bytes);
             let backup = Backup::create(
@@ -345,3 +358,6 @@ mod compatibility_tests;
 
 #[cfg(test)]
 mod manage_tests;
+
+#[cfg(test)]
+mod key_tests;

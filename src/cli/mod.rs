@@ -142,22 +142,23 @@ fn standalone_export(opts: &Args, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn export_config(
-    report: &Report,
-    path: &Path,
-    os: Option<Direction>,
-    device: Option<&str>,
-    machine: bool,
-) -> Result<()> {
+fn export_config(report: &Report, path: &Path, opts: &Args, device: Option<&str>) -> Result<()> {
+    let os = opts.os;
     let id = device.map(|s| plan::resolve(report, s, os)).transpose()?;
-    let mut config = crate::configuration::Configuration::capture(report);
+    let mut config = crate::configuration::Configuration::capture(report, opts.keys);
     config.retain(|side, peer| os.is_none_or(|target| side == target) && id.is_none_or(|v| v == peer));
     config.save(path)?;
     let windows = config.windows.len();
     let linux = config.linux.len();
-    view::output(machine, json!({"file":path,"windows":windows,"linux":linux}), || {
+    let keys = config.has_keys();
+    view::output(opts.json, json!({"file":path,"windows":windows,"linux":linux,"keys":keys}), || {
         println!("{windows} Windows · {linux} Linux · {}", path.display());
     });
+    if keys {
+        eprintln!(
+            "This file contains pairing keys. Anyone who reads it can impersonate these devices."
+        );
+    }
     Ok(())
 }
 
@@ -253,14 +254,16 @@ pub fn run(arguments: &[OsString]) -> Result<()> {
             }
             let mut session = connect(&opts)?;
             match command {
-                List => view::list(&session.report, opts.json),
-                Show => view::show(&session.report, opts.device.as_deref().unwrap(), opts.json)?,
+                List => view::list(&session.report, opts.json, opts.keys),
+                Show => {
+                    let device = opts.device.as_deref().unwrap();
+                    view::show(&session.report, device, opts.json, opts.keys)?
+                }
                 ExportConfig => export_config(
                     &session.report,
                     opts.export_file.as_deref().unwrap(),
-                    opts.os,
+                    &opts,
                     opts.device.as_deref(),
-                    opts.json,
                 )?,
                 Nearby => nearby(&session.report, opts.device.as_deref().unwrap(), opts.json)?,
                 Shell => shell::run(&mut session)?,

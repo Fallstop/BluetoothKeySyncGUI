@@ -204,13 +204,15 @@ impl Dashboard {
         } else {
             "Windows"
         };
-        let label = if history.actions.is_empty() && history.settings.is_empty() {
-            format!("Restore {} on {side}?", count(history.devices.len(), "device"))
+        let total = history.devices.len()
+            + history.actions.len()
+            + history.settings.len()
+            + history.creations.len();
+        let syncs_only = total == history.devices.len();
+        let label = if syncs_only {
+            format!("Restore {} on {side}?", count(total, "device"))
         } else {
-            format!(
-                "Undo {} on {side}?",
-                count(history.devices.len() + history.actions.len() + history.settings.len(), "change")
-            )
+            format!("Undo {} on {side}?", count(total, "change"))
         };
         let message = if linux && windows {
             "Windows must be fully shut down. Bluetooth will disconnect briefly."
@@ -219,8 +221,7 @@ impl Dashboard {
         } else {
             "This writes the previous pairing values to your Windows registry."
         };
-        let dense =
-            self.compact || history.devices.len() + history.actions.len() + history.settings.len() >= 6;
+        let dense = self.compact || total >= 6;
         let header = self.review_heading(label, message.into(), dense);
         let mut content = self.list("undo-devices");
         for (device, target, undo) in history
@@ -228,6 +229,7 @@ impl Dashboard {
             .iter()
             .map(|(d, target)| (d, *target, None))
             .chain(history.actions.iter().map(|(d, a)| (d, a.target, Some(a.operation))))
+            .chain(history.creations.iter().map(|(d, target)| (d, *target, Some(Operation::Add))))
         {
             let operation = match undo {
                 Some(Operation::Add) => "Remove added pairing",
@@ -267,11 +269,7 @@ impl Dashboard {
         column().flex_1().min_h(px(0.)).child(header).child(content).child(
             self.bottom().child(self.text_button("Cancel", None, Action::Back, cx)).child(
                 self.primary(
-                    if history.actions.is_empty() && history.settings.is_empty() {
-                        "Restore pairings"
-                    } else {
-                        "Undo changes"
-                    },
+                    if syncs_only { "Restore pairings" } else { "Undo changes" },
                     Icon::Undo,
                     Some(Action::Restore),
                     cx,

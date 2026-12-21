@@ -37,7 +37,7 @@ impl Windows {
             );
             ensure!(
                 kind < 2 || (le.ediv == 0 && le.rand == 0 && le.size == 16),
-                "Linux has inconsistent Secure Connections data."
+                "This pairing has inconsistent Secure Connections data."
             );
         }
         Ok(())

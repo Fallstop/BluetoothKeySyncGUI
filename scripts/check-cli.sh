@@ -20,8 +20,8 @@ from pathlib import Path
 import sys, json
 work = Path(sys.argv[1])
 fields = json.loads((work / 'fields').read_text())['settings']
-assert len(set(f['key'] for f in fields)) == len(fields) == 22
-assert {'address', 'address-type'} <= {f['key'] for f in fields}
+assert len(set(f['key'] for f in fields)) == len(fields) == 43
+assert {'address', 'address-type', 'link-key', 'ltk', 'irk'} <= {f['key'] for f in fields}
 assert all(f['input'] and f['description'] for f in fields)
 assert '--yes' in json.loads((work / 'error').read_text())['error']
 assert not (work / 'result').read_bytes()
@@ -125,6 +125,46 @@ assert any(r['settings'].get('friendly-name') == 'Studio audio' for r in both['w
 assert 'Desk mouse' not in str(before) and 'Studio audio' not in str(before)
 PY
 echo "Verified saved settings, filtered export and reviewed import on both systems."
+# Keys print as fingerprints until asked for. A file with keys restores an
+# edited key and offers to rebuild a removed pairing.
+run_terminal <<'COMMANDS'
+show WH-1000XM5
+export-config Keys.json --keys
+set linux WH-1000XM5 ltk=0123456789ABCDEF0123456789ABCDEF
+reset linux WH-1000XM5 irk
+remove linux "Bose SoundLink"
+review
+apply
+apply
+show WH-1000XM5 --keys
+import-config Keys.json
+review
+clear
+undo --apply
+apply
+quit
+COMMANDS
+for expected in 'ltk                   6666…6666' 'contains pairing keys' 'ltk   6666…6666 → 0123…CDEF' 'irk   2A2A…2A2A → Not saved' \
+    'ltk                   0123456789ABCDEF0123456789ABCDEF' 'create   linux    Bose SoundLink' 'ltk   0123…CDEF → 6666…6666' \
+    'Restored and verified.' '1 passed'; do
+    grep -Fq "$expected" "$work/terminal" || { cat "$work/terminal"; exit 1; }
+done
+if grep -Fq 6666666666666666 "$work/terminal"; then
+    echo "A pairing key was printed without --keys." >&2
+    exit 1
+fi
+python3 - "$work" <<'PY'
+from pathlib import Path
+import sys, json
+path = Path(sys.argv[1]) / 'Keys.json'
+saved = json.loads(path.read_text())
+assert saved['version'] == 2 and path.stat().st_mode & 0o077 == 0
+headphones = next(r for r in saved['linux'] if r['name'] == 'WH-1000XM5')
+assert headphones['keys']['ltk'] == '66' * 16 and headphones['keys']['irk'] == '2A' * 16
+assert 'ltk' not in headphones['settings']
+assert all(r['keys'] for r in saved['windows'] + saved['linux'])
+PY
+echo "Verified masked keys, key edits, export with keys and import that rebuilds a pairing."
 if [[ -f $companion ]]; then
     # Creating and editing a device counts as one restoration. Exported files
     # stay in place. The test process checks the entire report after undo.

@@ -99,6 +99,7 @@ enum Action {
     Manual(Row),
     Stage(DeviceAction),
     UnqueueSetting(usize),
+    UnqueueCreation(usize),
     OpenSettings(Row, Direction),
     Edit(advanced::Edit),
     Config(config::FileAction),
@@ -365,7 +366,10 @@ impl Dashboard {
     }
 
     fn managing(&self) -> bool {
-        !self.queue.actions.is_empty() || !self.queue.settings.is_empty() || self.extras.len() > 0
+        !self.queue.actions.is_empty()
+            || !self.queue.settings.is_empty()
+            || !self.queue.creations.is_empty()
+            || self.extras.len() > 0
     }
 
     fn queued(&self) -> usize {

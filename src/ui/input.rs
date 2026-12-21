@@ -37,6 +37,11 @@ impl Input {
         }
     }
 
+    pub(super) fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+
     pub(super) fn search(cx: &mut Context<Self>) -> Self {
         Self { hint: "Find by name, type or address", ..Self::new("Find a device", "", cx) }
     }

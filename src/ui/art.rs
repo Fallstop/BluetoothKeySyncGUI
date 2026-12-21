@@ -42,6 +42,8 @@ pub(super) enum Icon {
     Shield,
     Warning,
     Lock,
+    Eye,
+    EyeOff,
     CircleCheck,
     Cable,
     Headphones,
@@ -160,6 +162,12 @@ impl Icon {
             }
             Self::Lock => {
                 "M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10ZM7.5 10V7A4.5 4.5 0 0 1 16.5 7V10M12 14.5V16.5"
+            }
+            Self::Eye => {
+                "M2 12Q7 5 12 5Q17 5 22 12Q17 19 12 19Q7 19 2 12ZM9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12"
+            }
+            Self::EyeOff => {
+                "M2 12Q7 5 12 5Q17 5 22 12Q17 19 12 19Q7 19 2 12ZM9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12M4 3L20 21"
             }
             Self::Cable => {
                 "M13 7L15 5A4.5 4.5 0 0 1 21 11L17 15Q14.5 17.5 11.5 15M11 17L9 19A4.5 4.5 0 0 1 3 13L7 9Q9.5 6.5 12.5 9M9 15L15 9"

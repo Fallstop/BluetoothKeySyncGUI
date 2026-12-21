@@ -696,6 +696,55 @@ unchanged
 press primary
 expect_text "Select all"
 
+# A pairing key is an ordinary reviewed edit. Review and undo name it by a
+# fingerprint, and the editor shows it in full only after Show keys.
+scroll() {
+    xdotool mousemove --window "$window" 660 400
+    for _ in $(seq "$1"); do xdotool click 5 sleep 0.03; done
+    sleep 0.3
+}
+info="$linux/02:10:20:30:40:50/C2:B0:34:17:00:02/info"
+press audio-detail
+press settings-linux
+scroll 12
+expect_text "Pairing keys"
+press keys-group
+scroll 6
+expect_text "Long-term key"
+expect_text "Show keys"
+frame keys-hidden
+if screen_contains "$work/keys-hidden.ppm" "5252525252" "$crop" 185 6; then
+    echo "The settings page printed a pairing key before it was asked for." >&2
+    exit 1
+fi
+press show-keys
+expect_text "Hide keys"
+expect_text "5252525252"
+press link-key
+xdotool key ctrl+a sleep 0.1 type --delay 15 "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+expect_text "Queue 1 edit"
+press primary
+expect_text "1 change queued"
+unchanged
+press primary
+expect_text "Update this setting on Linux"
+expect_text "Link key"
+frame key-review
+if screen_contains "$work/key-review.ppm" "A1B2C3D4E5F6" "$crop" 185 6; then
+    echo "A review printed a whole pairing key." >&2
+    exit 1
+fi
+apply_review
+expect_text "1 change saved"
+grep -Fxq 'Key=A1B2C3D4E5F60718293A4B5C6D7E8F90' "$info"
+press back
+expect_text "Undo 1 change on Linux"
+apply_review
+expect_text "Pairings restored"
+unchanged
+press primary
+expect_text "Select all"
+
 # Loading on the first page keeps the chosen drive. The preview must use
 # the file we opened even if a removable drive disappears before comparison.
 xdotool key Escape sleep 0.35
@@ -714,6 +763,29 @@ expect_text "Desk mouse"
 press back
 press clear
 expect_text "Select all"
+
+# Keys reach a file only when the switch is on. The file stays private.
+xdotool key ctrl+e
+expect_text "Export settings"
+press export-keys
+crop=320x40+515+650 expect_text "private"
+press primary
+expect_text "Saved Devices.keyway.json"
+python3 - "$work/stores/Devices.keyway.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text())
+assert data["version"] == 2 and path.stat().st_mode & 0o077 == 0
+records = data["linux"] + data["windows"]
+assert len(records) == 12 and all(r["keys"] for r in records)
+audio = next(r for r in data["linux"] if "1000XM5" in r["name"])
+assert audio["keys"]["link-key"] == "52" * 16 and audio["keys"]["ltk"] == "66" * 16
+assert not any("key" in key for r in records for key in r["settings"])
+PY
+press dismiss
 
 crop=520x394+10+76
 xdotool windowsize "$window" 540 485 sleep 0.3 key F1

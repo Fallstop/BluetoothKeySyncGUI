@@ -1,6 +1,11 @@
 //! The only manually editable device fields. All callers, including the
 //! privileged worker, validate the same typed list and final combinations.
-use std::collections::{BTreeMap, BTreeSet};
+mod keys;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -33,11 +38,48 @@ pub enum Setting {
     #[serde(rename = "address")]
     DeviceAddress,
     AddressType,
+    // Pairing keys. Everything from here on is secret or describes a secret.
+    LinkKey,
+    LinkKeyType,
+    PinLength,
+    #[serde(rename = "ltk")]
+    LongTermKey,
+    KeySize,
+    Ediv,
+    Rand,
+    LeSecurity,
+    AuthRequest,
+    #[serde(rename = "peripheral-ltk")]
+    PeripheralKey,
+    PeripheralKeySize,
+    PeripheralEdiv,
+    PeripheralRand,
+    PeripheralSecurity,
+    #[serde(rename = "irk")]
+    IdentityKey,
+    LocalCsrk,
+    LocalCounter,
+    #[serde(rename = "local-csrk-auth")]
+    LocalAuthenticated,
+    RemoteCsrk,
+    RemoteCounter,
+    #[serde(rename = "remote-csrk-auth")]
+    RemoteAuthenticated,
 }
 
 pub type Values = BTreeMap<Setting, String>;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Format values for a diagnostic without printing any pairing key.
+pub(crate) struct Redacted<'a>(pub &'a Values);
+
+impl fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fields = self.0.iter().map(|(k, v)| (k, if k.is_secret() { "<redacted>" } else { v }));
+        f.debug_map().entries(fields).finish()
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub values: Values,
@@ -47,7 +89,17 @@ pub struct Settings {
     pub unavailable: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Settings")
+            .field("values", &Redacted(&self.values))
+            .field("facts", &self.facts)
+            .field("unavailable", &self.unavailable)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingEdit {
     pub id: Id,
@@ -57,18 +109,33 @@ pub struct SettingEdit {
     pub value: Option<String>,
 }
 
+impl fmt::Debug for SettingEdit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let value =
+            self.value.as_deref().map(|v| if self.field.is_secret() { "<redacted>" } else { v });
+        f.debug_struct("SettingEdit")
+            .field("id", &self.id)
+            .field("target", &self.target)
+            .field("field", &self.field)
+            .field("value", &value)
+            .finish()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Control {
     Text,
     Switch,
     Choice(&'static [(&'static str, &'static str)]),
     Number(u32, u32),
+    /// A 128-bit pairing key as 32 hex digits.
+    Key,
 }
 
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 43] = [
         Alias,
         Name,
         LeName,
@@ -91,6 +158,27 @@ impl Setting {
         Timeout,
         DeviceAddress,
         AddressType,
+        LinkKey,
+        LinkKeyType,
+        PinLength,
+        LongTermKey,
+        KeySize,
+        Ediv,
+        Rand,
+        LeSecurity,
+        AuthRequest,
+        PeripheralKey,
+        PeripheralKeySize,
+        PeripheralEdiv,
+        PeripheralRand,
+        PeripheralSecurity,
+        IdentityKey,
+        LocalCsrk,
+        LocalCounter,
+        LocalAuthenticated,
+        RemoteCsrk,
+        RemoteCounter,
+        RemoteAuthenticated,
     ];
     pub const LOCATION: [Self; 2] = [DeviceAddress, AddressType];
     pub const TIMING: [Self; 4] = [MinInterval, MaxInterval, Latency, Timeout];
@@ -120,6 +208,7 @@ impl Setting {
             Timeout => "timeout",
             DeviceAddress => "address",
             AddressType => "address-type",
+            key => keys::describe(key).key,
         }
     }
 
@@ -147,6 +236,7 @@ impl Setting {
             Timeout => "Supervision timeout",
             DeviceAddress => "Device address",
             AddressType => "LE address type",
+            key => keys::describe(key).label,
         }
     }
 
@@ -173,6 +263,7 @@ impl Setting {
             Timeout => "10–3200 units of 10 milliseconds.",
             DeviceAddress => "Saved address on this system. The accessory keeps its hardware address.",
             AddressType => "Use the identity address, never a temporary private address.",
+            key => keys::describe(key).hint,
         }
     }
 
@@ -194,6 +285,7 @@ impl Setting {
             MinInterval | MaxInterval => Control::Number(6, 3200),
             Latency => Control::Number(0, 499),
             Timeout => Control::Number(10, 3200),
+            key => keys::describe(key).control,
         }
     }
 
@@ -221,11 +313,15 @@ impl Setting {
                 device.problem.is_none() && device.settings.values.contains_key(&DeviceAddress)
             }
             AddressType => le && DeviceAddress.supports(target, device),
+            key => keys::supports(key, linux, &device.settings.values),
         }
     }
 
     pub fn normalize(self, input: &str) -> Result<String> {
         let value = input.trim();
+        if matches!(self, Rand | PeripheralRand) {
+            return keys::normalize_rand(value);
+        }
         if self == DeviceAddress {
             return value
                 .parse::<Address>()
@@ -267,6 +363,7 @@ impl Setting {
                         choices.iter().map(|(key, _)| *key).collect::<Vec<_>>().join(", ")
                     )
                 }),
+            Control::Key => keys::normalize_key(value),
             Control::Number(low, high) => {
                 let number =
                     if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
@@ -283,7 +380,7 @@ impl Setting {
     }
 
     pub fn display(self, value: Option<&str>) -> String {
-        let Some(v) = value else { return "Default".into() };
+        let Some(v) = value else { return if self.is_key() { "Not saved" } else { "Default" }.into() };
         match self.control() {
             Control::Switch => {
                 if v == "true" {
@@ -307,37 +404,85 @@ impl Setting {
                 _ => v.to_owned(),
             },
             Control::Text => v.to_owned(),
+            Control::Key => keys::fingerprint(v),
         }
     }
 }
 
+pub(crate) fn edited(values: &Values, edits: &[SettingEdit], id: Id, target: Direction) -> Values {
+    let mut values = values.clone();
+    for edit in edits.iter().filter(|e| e.id == id && e.target == target) {
+        if let Some(v) = &edit.value {
+            values.insert(edit.field, v.clone());
+        } else {
+            values.remove(&edit.field);
+        }
+    }
+    values
+}
+
+/// Split a record into the preferences and the pairing keys the worker
+/// verifies. Address metadata is checked separately from both.
+pub(crate) fn split(mut values: Values) -> (Values, Values) {
+    for field in Setting::LOCATION {
+        values.remove(&field);
+    }
+    let keys = values.extract_if(.., |field, _| field.is_key()).collect();
+    (values, keys)
+}
+
 impl Settings {
-    /// The worker verifies transport address metadata separately from the
-    /// ordinary preference map, including for dual-mode Windows records.
     pub(crate) fn edited_preferences(
         &self,
         edits: &[SettingEdit],
         id: Id,
         target: Direction,
     ) -> Values {
-        let mut values = self.edited(edits, id, target);
-        for field in Setting::LOCATION {
-            values.remove(&field);
-        }
-        values
+        split(self.edited(edits, id, target)).0
     }
 
     pub fn edited(&self, edits: &[SettingEdit], id: Id, target: Direction) -> Values {
-        let mut values = self.values.clone();
-        for edit in edits.iter().filter(|e| e.id == id && e.target == target) {
-            if let Some(v) = &edit.value {
-                values.insert(edit.field, v.clone());
-            } else {
-                values.remove(&edit.field);
-            }
-        }
-        values
+        edited(&self.values, edits, id, target)
     }
+}
+
+/// Rules that span several fields of one record. `touched` limits a check to
+/// the groups an edit changed, so an older record stays editable elsewhere.
+pub(crate) fn check_groups(values: &Values, touched: impl Fn(Setting) -> bool) -> Result<()> {
+    if touched(LastBearer) && values.contains_key(&LastBearer) {
+        ensure!(
+            values.get(&Bearer).is_some_and(|v| v == "last-used"),
+            "Choose Last used (bearer=last-used) to set the last connection."
+        );
+    }
+    if Setting::TIMING.into_iter().any(&touched)
+        && Setting::TIMING.iter().any(|k| values.contains_key(k))
+    {
+        let mut timing = [0_u32; 4];
+        for (slot, key) in timing.iter_mut().zip(Setting::TIMING) {
+            let value =
+                values.get(&key).context("Set all four connection values or reset the whole group.")?;
+            *slot = key.normalize(value)?.parse()?;
+        }
+        let [min, max, latency, timeout] = timing;
+        ensure!(min <= max, "The minimum interval cannot exceed the maximum.");
+        ensure!(
+            (latency + 1) * max < 4 * timeout,
+            "Increase the timeout or reduce the maximum interval or latency."
+        );
+    }
+    if Setting::HARDWARE.into_iter().any(&touched)
+        && Setting::HARDWARE.iter().any(|k| values.contains_key(k))
+    {
+        ensure!(
+            values.contains_key(&IdSource) && values.contains_key(&Vendor),
+            "Set a source and vendor ID, or reset the device IDs."
+        );
+    }
+    if Setting::KEYS.into_iter().any(&touched) {
+        keys::check_signing(values)?;
+    }
+    Ok(())
 }
 
 impl Selection {
@@ -357,7 +502,7 @@ impl Selection {
     }
 
     pub fn len(&self) -> usize {
-        self.actions.len() + self.links.len() + self.settings.len()
+        self.actions.len() + self.links.len() + self.settings.len() + self.creations.len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -372,6 +517,10 @@ impl Selection {
         let before = self.settings.len();
         let edit = self.settings.remove(index);
         if report.validate_settings(self).is_err() {
+            let signing = Setting::SIGNING
+                .iter()
+                .find(|(key, parts)| *key == edit.field || parts.contains(&edit.field))
+                .map(|(key, parts)| [*key, parts[0], parts[1]]);
             let linked: &[Setting] = if Setting::TIMING.contains(&edit.field) {
                 &Setting::TIMING
             } else if Setting::HARDWARE.contains(&edit.field) {
@@ -380,6 +529,8 @@ impl Selection {
                 &[Bearer, LastBearer]
             } else if Setting::LOCATION.contains(&edit.field) {
                 &Setting::LOCATION
+            } else if let Some(group) = &signing {
+                group
             } else {
                 return 1;
             };
@@ -398,6 +549,11 @@ impl Selection {
     ) -> Result<()> {
         ensure!(field.supports(target, device), "{} is unavailable on this device.", field.label());
         ensure!(!Setting::LOCATION.contains(&field) || value.is_some(), "Addresses cannot be reset.");
+        ensure!(
+            value.is_some() || !field.is_key() || field.optional_key(),
+            "{} cannot be reset. Remove the pairing instead.",
+            field.label()
+        );
         let value = value.map(|text| field.normalize(text)).transpose()?;
         self.settings
             .retain(|edit| edit.target != target || edit.id != device.id || edit.field != field);
@@ -444,17 +600,24 @@ impl Report {
         for edit in &plan.settings {
             let SettingEdit { id, target, field, ref value } = *edit;
             let device = self.editable(plan, id, target)?;
-            if let Some(reason) = &device.settings.unavailable {
+            // The keys live with the pairing, not in the shared display cache.
+            if let Some(reason) = device.settings.unavailable.as_ref().filter(|_| !field.is_key()) {
                 anyhow::bail!("{reason}");
             }
             ensure!(seen.insert((id, target, field)), "Duplicate setting in the queue.");
             ensure!(field.supports(target, device), "{} is unavailable on this device.", field.label());
-            if Setting::LOCATION.contains(&field) {
-                ensure!(value.is_some(), "Addresses cannot be reset.");
+            if Setting::LOCATION.contains(&field) || field.is_key() {
+                let what = if field.is_key() { "keys" } else { "address" };
                 ensure!(
-                    !plan.actions.iter().any(|a| a.id == id)
-                        && !plan.links.iter().any(|link| link.linux == id || link.windows == id),
-                    "Remove this device’s sync, addition or removal before editing its address."
+                    value.is_some() || field.optional_key(),
+                    "{} cannot be reset.",
+                    if field.is_key() { field.label() } else { "An address" }
+                );
+                // A sync or addition copies keys from the other system's
+                // snapshot. An edit to either side would change its meaning.
+                ensure!(
+                    !plan.touches(id),
+                    "Remove this device’s sync, addition or removal before editing its {what}."
                 );
             }
             ensure!(
@@ -497,43 +660,14 @@ impl Report {
                         && !plan.links.iter().any(|l| l.moves_address()
                             && plan.target(*l) == target
                             && occupied(l.windows))
+                        && !plan.creations.iter().any(|c| c.target == target && occupied(c.id))
                         && destinations.insert((target, to))
                         && (!windows || windows_cache.insert(to.address)),
                     "{} already uses this address.",
                     target.target()
                 );
             }
-            if touched(LastBearer) && values.contains_key(&LastBearer) {
-                ensure!(
-                    values.get(&Bearer).is_some_and(|v| v == "last-used"),
-                    "Choose Last used (bearer=last-used) to set the last connection."
-                );
-            }
-            if Setting::TIMING.into_iter().any(touched)
-                && Setting::TIMING.iter().any(|k| values.contains_key(k))
-            {
-                let mut timing = [0_u32; 4];
-                for (slot, key) in timing.iter_mut().zip(Setting::TIMING) {
-                    let value = values
-                        .get(&key)
-                        .context("Set all four connection values or reset the whole group.")?;
-                    *slot = key.normalize(value)?.parse()?;
-                }
-                let [min, max, latency, timeout] = timing;
-                ensure!(min <= max, "The minimum interval cannot exceed the maximum.");
-                ensure!(
-                    (latency + 1) * max < 4 * timeout,
-                    "Increase the timeout or reduce the maximum interval or latency."
-                );
-            }
-            if Setting::HARDWARE.into_iter().any(touched)
-                && Setting::HARDWARE.iter().any(|k| values.contains_key(k))
-            {
-                ensure!(
-                    values.contains_key(&IdSource) && values.contains_key(&Vendor),
-                    "Set a source and vendor ID, or reset the device IDs."
-                );
-            }
+            check_groups(&values, touched)?;
         }
         Ok(())
     }

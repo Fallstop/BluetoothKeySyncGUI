@@ -101,13 +101,17 @@ position() {
         linux-tab)       echo 919 129 ;;
         new-name)        echo 786 201 ;;
         dismiss)         echo 935 108 ;;
-        pair-manually)   echo 413 452 ;;
+        pair-manually)   echo 885 406 ;;
         nearby)          echo 478 260 ;;
         pin-toggle)      echo 919 606 ;;
         address)         echo 782 201 ;;
         copy-address)    echo 662 201 ;;
         config-mouse)    echo 468 441 ;;
         config-mouse-win) echo 781 441 ;;
+        export-keys)     echo 451 169 ;;
+        keys-group)      echo 652 548 ;;
+        show-keys)       echo 900 215 ;;
+        link-key)        echo 776 252 ;;
         name)            echo 795 303 ;;
         wake)            echo 896 507 ;;
         prefer-classic)  echo 856 557 ;;
@@ -121,19 +125,49 @@ position() {
     esac
 }
 
+# Read one line that starts with a count. Tesseract 5.3 reads the body
+# font's 1 as a lowercase L and its 0 as a capital O, so map only that
+# leading character back.
+read_count() {
+    convert "$1" -crop "$2" +repage -resize "$3%" -strip png:- 2>/dev/null |
+        OMP_THREAD_LIMIT=1 tesseract stdin stdout --psm 7 2>/dev/null |
+        tr -d ' ' | sed -E 's/^[lI|]/1/; s/^[Oo]records/0records/'
+}
+
 # Restrict OCR to the legible work area. The shaped lid, keycaps and their
 # repeated OS labels should never satisfy a check for a page or a row.
 screen_contains() {
     local file=$1 needle=$2 crop=$3 zoom=$4 mode=$5
     if [[ $needle =~ ^[0-9]+\ records?$ ]]; then
-        # Check the complete count. A suffix match would accept 12 for 2,
-        # and Tesseract can read the heading font's zero as a capital O.
+        # Check the complete count. A suffix match would accept 12 for 2.
         local x=530 y=653
         if [[ $crop == *+361+74 ]]; then x=572; y=695; fi
-        convert "$file" -crop "270x38+$x+$y" +repage -resize "$zoom%" -strip png:- 2>/dev/null |
-            OMP_THREAD_LIMIT=1 tesseract stdin stdout --psm 7 2>/dev/null |
-            tr -d ' ' | sed -E 's/^[Oo]records/0records/i' | grep -Ei "^${needle// /}" >/dev/null
+        read_count "$file" "270x38+$x+$y" "$zoom" | grep -Ei "^${needle// /}" >/dev/null
         return
+    fi
+    if [[ $needle =~ ^[0-9]+\ of\ [0-9]+$ ]]; then
+        # The filter count is small text beside the search field.
+        local x=890 y=105
+        if [[ $crop == *+361+74 ]]; then x=932; y=147; fi
+        read_count "$file" "46x30+$x+$y" "$zoom" | grep -F -- "${needle// /}" >/dev/null
+        return
+    fi
+    if [[ $needle =~ ^[0-9]+\ edits?$ ]]; then
+        # Callers crop to the footer count.
+        read_count "$file" "$crop" "$zoom" | grep -F -- "${needle// /}" >/dev/null
+        return
+    fi
+    if [[ $needle =~ ^[0-9]+\ (change|device)s?\ queued$ ]]; then
+        # Tesseract 5.3 misses the small footer count in a full-page read.
+        # Read the footer alone first, then fall back to the page.
+        local footer=230x36+610+654
+        case $crop in
+            *+361+74) footer=230x36+652+696 ;;
+            520x394+*) footer=250x36+150+427 ;;
+        esac
+        if read_count "$file" "$footer" "$zoom" | grep -Fi -- "${needle// /}" >/dev/null; then
+            return
+        fi
     fi
     if [[ $needle == "Queue "*" edit"* ]]; then
         # White labels on the cobalt action button can disappear in full-page

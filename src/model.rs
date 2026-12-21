@@ -1,7 +1,8 @@
-//! Only metadata and user choices cross the desktop/worker boundary.
+//! Metadata, user choices and saved pairing keys cross the desktop/worker
+//! boundary. Unlock credentials and backup contents never do.
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
-use crate::{Setting, SettingEdit, Settings};
+use crate::{Creation, Setting, SettingEdit, Settings};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -124,14 +125,15 @@ pub struct Device {
 
 impl Device {
     pub fn label(&self) -> String {
-        self.settings
-            .values
-            .get(&Setting::Alias)
-            .or_else(|| self.settings.values.get(&Setting::FriendlyName))
+        // Windows can save an empty friendly name. It is not a name to show.
+        let named = |name: &&String| name.chars().any(|c| !c.is_whitespace() && !c.is_control());
+        [Setting::Alias, Setting::FriendlyName]
+            .iter()
+            .filter_map(|field| self.settings.values.get(field))
+            .chain([&self.name])
+            .find(named)
             .cloned()
-            .unwrap_or_else(|| {
-                if self.name.is_empty() { self.id.address.to_string() } else { self.name.clone() }
-            })
+            .unwrap_or_else(|| self.id.address.to_string())
     }
 }
 
@@ -251,10 +253,13 @@ pub struct Report {
     pub windows_only: Vec<Device>,
     pub linux_only: Vec<Device>,
     pub suggestions: Vec<Pair>,
-    /// Non-secret destination defaults, including any already cached name.
-    /// Not counted as a saved device. Only available for eligible additions.
+    /// Destination defaults, including any already cached name. Not counted
+    /// as a saved device. Only available for eligible additions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additions: Vec<(Direction, Device)>,
+    /// Adapters each system has pairings for. A new record needs one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapters: Vec<(Direction, Address)>,
     pub skipped: usize,
     pub read_only: Option<String>,
     pub undo: Option<Box<History>>,
@@ -272,11 +277,13 @@ pub struct Selection {
     pub actions: Vec<DeviceAction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<SettingEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creations: Vec<Creation>,
 }
 
 impl Selection {
     pub fn one_way(direction: Direction, links: Vec<Link>) -> Self {
-        Self { direction, links, reversed: BTreeSet::new(), actions: Vec::new(), settings: Vec::new() }
+        Self { direction, links, ..Self::default() }
     }
 
     pub fn target(&self, link: Link) -> Direction {
@@ -285,6 +292,7 @@ impl Selection {
 
     pub fn writes(&self, direction: Direction) -> bool {
         self.settings.iter().any(|edit| edit.target == direction)
+            || self.creations.iter().any(|creation| creation.target == direction)
             || self.actions.iter().any(|action| action.target == direction)
             || self.links.iter().any(|link| self.target(*link) == direction)
     }
@@ -340,8 +348,13 @@ impl Report {
         }
         ensure!(!selection.is_empty(), "Select at least one device.");
         self.validate_settings(selection)?;
+        self.validate_creations(selection)?;
         let mut windows = BTreeSet::new();
         let mut linux = BTreeSet::new();
+        for creation in &selection.creations {
+            let side = if creation.target == Direction::ToLinux { &mut linux } else { &mut windows };
+            side.insert(creation.id);
+        }
         for &action in &selection.actions {
             self.action_device(action)?;
             let id = action.id;
@@ -378,11 +391,15 @@ pub struct History {
     pub actions: Vec<(Device, DeviceAction)>,
     #[serde(default)]
     pub settings: Vec<(Device, SettingEdit)>,
+    /// Pairings the batch created from a file. Undo removes them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creations: Vec<(Device, Direction)>,
 }
 
 impl History {
     pub fn writes(&self, direction: Direction) -> bool {
         self.settings.iter().any(|(_, edit)| edit.target == direction)
+            || self.creations.iter().any(|(_, target)| *target == direction)
             || self.devices.iter().any(|(_, target)| *target == direction)
             || self.actions.iter().any(|(_, action)| action.target == direction)
     }

@@ -9,6 +9,7 @@ impl Selection {
         self.reversed.clear();
         self.settings.clear();
         self.actions.clear();
+        self.creations.clear();
     }
 
     pub fn unselect(&mut self, link: Link) {
@@ -77,6 +78,12 @@ impl Selection {
         self.actions.contains(&DeviceAction { id, target, operation: Operation::Add })
     }
 
+    /// Whether a sync, addition or removal already involves this device.
+    pub(crate) fn touches(&self, id: crate::Id) -> bool {
+        self.actions.iter().any(|a| a.id == id)
+            || self.links.iter().any(|link| link.linux == id || link.windows == id)
+    }
+
     pub fn drop_action(&mut self, index: usize) -> usize {
         let action = self.actions.remove(index);
         let before = self.settings.len();
@@ -90,6 +97,10 @@ impl Selection {
         report.action_device(action)?;
         ensure!(!self.moving(action.id), "Finish the address edit first.");
         ensure!(!self.actions.contains(&action), "This action is already queued.");
+        ensure!(
+            !self.creations.iter().any(|c| c.id == action.id && c.target == action.target),
+            "This pairing is already being created from a file."
+        );
         if action.target == Direction::ToWindows
             && let Some(reason) = &report.read_only
         {

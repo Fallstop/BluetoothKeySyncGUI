@@ -1,11 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{Change, Device, Id, Pair, Report, Transport, clean_name, decode_hex};
+use crate::{
+    Change, Creation, Device, Direction, Id, Pair, Report, Setting, Transport, Values, clean_name,
+    decode_hex,
+};
 
-// Deliberately no Debug, Display, or Serialize on the pairing material.
+// Deliberately no Debug, Display, or Serialize. A key leaves the engine only
+// as one of the named fields in `Bond::keys`.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub(super) struct Secret(pub [u8; 16]);
 
@@ -23,6 +27,11 @@ impl Secret {
 
     pub fn same_identity(&self, other: &Self) -> bool {
         self == other || self.0.iter().rev().eq(other.0.iter())
+    }
+
+    /// The stored byte order, as each system's own tools print it.
+    pub fn hex(&self) -> String {
+        self.0.iter().map(|byte| format!("{byte:02X}")).collect()
     }
 }
 
@@ -48,6 +57,10 @@ pub(super) struct Bond {
     pub identity: Option<Secret>,
     pub random: Option<bool>,
     pub issue: Option<&'static str>,
+    /// Every pairing field this system stores, as shown and edited by name.
+    pub keys: Values,
+    /// Other stored numbers, shown read-only.
+    pub facts: Vec<(String, String)>,
 }
 
 impl Bond {
@@ -63,6 +76,7 @@ impl Bond {
             (false, false) => Transport::Unknown,
         };
         let mut settings = self.settings.clone();
+        settings.values.extend(self.keys.iter().map(|(field, value)| (*field, value.clone())));
         settings.values.insert(crate::Setting::DeviceAddress, id.address.to_string());
         if self.le.is_some()
             && let Some(random) = self.random
@@ -87,6 +101,7 @@ impl Bond {
         if self.identity.is_some() {
             settings.facts.push(("LE identity".into(), "Saved".into()));
         }
+        settings.facts.extend(self.facts.iter().cloned());
         Device {
             id,
             settings,
@@ -96,6 +111,57 @@ impl Bond {
             problem: self.issue.map(str::to_owned),
             import_issue: None,
         }
+    }
+}
+
+impl Bond {
+    /// Build the record a file describes. `Creation::check` has already
+    /// required complete groups, so a missing number here is a stale request.
+    pub fn from_creation(creation: &Creation) -> Result<Self> {
+        use Setting::*;
+        const BAD: &str = "The new pairing is incomplete.";
+        let values = &creation.values;
+        let linux = creation.target == Direction::ToLinux;
+        let secret = |field| values.get(&field).map(|v| Secret::parse(v)).transpose();
+        let number = |field| values.get(&field).and_then(|v| v.parse::<u64>().ok());
+        let family = |[key, size, ediv, rand, security]: [Setting; 5]| -> Result<Option<Le>> {
+            let Some(key) = secret(key)? else { return Ok(None) };
+            let size: u8 = number(size).context(BAD)?.try_into()?;
+            let ediv = number(ediv).context(BAD)?.try_into()?;
+            let rand = number(rand).context(BAD)?;
+            ensure!((7..=16).contains(&size), BAD);
+            // Windows has no key type of its own. Read the request bits, or
+            // fall back to what the key's shape says about how it was made.
+            let secure = u8::from(size == 16 && ediv == 0 && rand == 0) << 1;
+            let auth = if linux {
+                number(security).context(BAD)?.try_into()?
+            } else {
+                number(AuthRequest).map_or(secure, |bits| ((bits >> 2) & 3) as u8)
+            };
+            ensure!(auth <= 3, BAD);
+            Ok(Some(Le { key, ediv, rand, size, auth: Some(auth) }))
+        };
+        let central = family([LongTermKey, KeySize, Ediv, Rand, LeSecurity])?;
+        let peripheral = family([
+            PeripheralKey,
+            PeripheralKeySize,
+            PeripheralEdiv,
+            PeripheralRand,
+            PeripheralSecurity,
+        ])?;
+        let name = [Name, LeName, Alias, FriendlyName].iter().find_map(|k| values.get(k));
+        Ok(Self {
+            name: name.cloned().unwrap_or_default(),
+            class: number(Class).and_then(|v| v.try_into().ok()),
+            appearance: number(Appearance).and_then(|v| v.try_into().ok()),
+            peripheral_only: central.is_none() && peripheral.is_some(),
+            classic: secret(LinkKey)?,
+            le: central.or(peripheral),
+            identity: secret(IdentityKey)?,
+            random: values.get(&AddressType).map(|kind| kind == "static"),
+            keys: crate::split(values.clone()).1,
+            ..Self::default()
+        })
     }
 }
 

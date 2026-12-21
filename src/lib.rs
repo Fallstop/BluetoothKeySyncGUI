@@ -3,6 +3,7 @@
 pub mod cli;
 mod companion;
 mod configuration;
+mod creation;
 pub mod discovery;
 mod engine;
 mod model;
@@ -11,6 +12,7 @@ mod radio;
 mod session;
 mod settings;
 mod tasks;
+pub use creation::Creation;
 pub use settings::*;
 
 #[cfg(feature = "desktop")]

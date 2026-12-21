@@ -19,6 +19,7 @@ pub(super) enum Group {
     Identity,
     Timing,
     Hardware,
+    Keys,
     Details,
 }
 
@@ -32,6 +33,7 @@ pub(super) enum Edit {
     Revert(Setting),
     Default(Setting),
     Expand(Group),
+    Reveal,
     Timing(bool),
     HardwareReset,
     Queue,
@@ -43,6 +45,11 @@ struct Form {
     fields: BTreeMap<Setting, Entity<Input>>,
     expanded: BTreeSet<Group>,
     locked: Option<String>,
+    /// Why the pairing keys cannot be edited, when the rest of the form can
+    /// differ: keys live with the pairing, preferences in a display cache.
+    sealed: Option<String>,
+    /// Secrets show as fingerprints until asked for.
+    revealed: bool,
 }
 
 impl Form {
@@ -51,30 +58,42 @@ impl Form {
         side: Direction,
         queue: &Selection,
         locked: Option<String>,
+        sealed: Option<String>,
         cx: &mut Context<Dashboard>,
     ) -> Self {
         let values = device.settings.edited(&queue.settings, device.id, side);
-        let mut fields = BTreeMap::new();
-        if locked.is_none() {
-            for key in Setting::ALL {
-                if !key.supports(side, &device)
-                    || !matches!(key.control(), Control::Text | Control::Number(..))
-                {
-                    continue;
-                }
-                let text = values.get(&key).map(String::as_str).unwrap_or_default();
-                let input = cx.new(|cx| Input::new(key.label(), text, cx));
-                cx.subscribe(&input, |this, _, _: &Changed, cx| {
-                    if matches!(this.info, Some(super::Notice::Discard(_))) {
-                        this.info = None;
-                    }
-                    cx.notify();
-                })
-                .detach();
-                fields.insert(key, input);
+        let mut form = Self {
+            device,
+            values,
+            fields: BTreeMap::new(),
+            expanded: BTreeSet::new(),
+            locked,
+            sealed,
+            revealed: false,
+        };
+        for key in Setting::ALL {
+            if form.frozen(key)
+                || !key.supports(side, &form.device)
+                || !matches!(key.control(), Control::Text | Control::Number(..) | Control::Key)
+            {
+                continue;
             }
+            let text = form.values.get(&key).map(String::as_str).unwrap_or_default();
+            let hint = if key.is_key() { "Not saved" } else { "Default" };
+            let input = cx.new(|cx| Input::new(key.label(), text, cx).hint(hint));
+            cx.subscribe(&input, |this, _, _: &Changed, cx| {
+                if matches!(this.info, Some(super::Notice::Discard(_))) {
+                    this.info = None;
+                }
+                cx.notify();
+            })
+            .detach();
+            form.fields.insert(key, input);
         }
-        Self { device, values, fields, expanded: BTreeSet::new(), locked }
+        form
+    }
+    fn frozen(&self, field: Setting) -> bool {
+        if field.is_key() { self.sealed.is_some() } else { self.locked.is_some() }
     }
     fn value<'a>(&'a self, field: Setting, cx: &'a Context<Dashboard>) -> Option<&'a str> {
         if let Some(input) = self.fields.get(&field) {
@@ -88,7 +107,7 @@ impl Form {
         self.device.settings.values.get(&field).map(String::as_str)
     }
     fn put(&mut self, field: Setting, value: Option<String>, cx: &mut Context<Dashboard>) {
-        if self.locked.is_some() {
+        if self.frozen(field) {
             return;
         }
         if let Some(input) = self.fields.get(&field) {
@@ -158,17 +177,24 @@ impl Dashboard {
                 }
                 _ => continue,
             };
-            let locked =
+            let fixed =
                 if os == Direction::ToWindows && self.report.read_only.is_some() {
-                    Some("Windows is read-only. Reopen with writes enabled.".into())
+                    Some("Windows is read-only. Reopen with writes enabled.".to_owned())
                 } else if self.queue.actions.iter().any(|a| {
                     a.id == device.id && a.target == os && a.operation == crate::Operation::Remove
                 }) {
                     Some("Choose Keep before editing this pairing.".into())
                 } else {
-                    device.settings.unavailable.clone()
+                    None
                 };
-            forms.insert(os, Form::new(device, os, &self.queue, locked, cx));
+            // A queued sync or addition copies the keys of the other system.
+            let sealed = fixed.clone().or_else(|| {
+                self.queue
+                    .touches(device.id)
+                    .then(|| "Remove this device’s queued sync or addition to edit its keys.".into())
+            });
+            let locked = fixed.or_else(|| device.settings.unavailable.clone());
+            forms.insert(os, Form::new(device, os, &self.queue, locked, sealed, cx));
         }
         if !forms.contains_key(&side) {
             return;
@@ -191,12 +217,10 @@ impl Dashboard {
         let editor = self.editor.as_ref().expect("editor page");
         let mut plan = self.queue.clone();
         for (&side, form) in &editor.forms {
-            if form.locked.is_some() {
-                continue;
-            }
-            plan.settings.retain(|e| e.target != side || e.id != form.device.id);
+            plan.settings
+                .retain(|e| e.target != side || e.id != form.device.id || form.frozen(e.field));
             for key in Setting::ALL {
-                if !key.supports(side, &form.device) {
+                if form.frozen(key) || !key.supports(side, &form.device) {
                     continue;
                 }
                 let value = form.value(key, cx);
@@ -245,8 +269,11 @@ impl Dashboard {
             Edit::Expand(group) => {
                 if !form.expanded.remove(&group) {
                     form.expanded.insert(group);
+                } else if group == Group::Keys {
+                    form.revealed = false;
                 }
             }
+            Edit::Reveal => form.revealed = !form.revealed,
             Edit::Revert(Bearer) | Edit::Default(Bearer) | Edit::Choose(Bearer, _) => {
                 let value = match action {
                     Edit::Revert(_) => form.old(Bearer),
@@ -358,7 +385,7 @@ impl Dashboard {
                                 | MinInterval
                                 | MaxInterval
                                 | Timeout
-                        ) && form.locked.is_none()
+                        ) && !form.frozen(key)
                     })
                     .and_then(|v| key.normalize(v).ok()),
                 |el, v| {
@@ -368,10 +395,15 @@ impl Dashboard {
                 },
             );
         let mut controls = row().flex_none().gap(px(4.)).justify_end();
-        if form.locked.is_some() {
-            controls = controls.child(self.subtle(key.display(value)).max_w(px(200.)).truncate());
+        let hidden = key.is_secret() && !form.revealed;
+        if form.frozen(key) {
+            controls = controls.child(match value.filter(|_| key.is_secret() && !hidden) {
+                Some(secret) => self.data(secret.to_owned()),
+                None => self.subtle(key.display(value)).max_w(px(200.)).truncate(),
+            });
         } else {
             if let Some(source) = editor.counterpart(key, cx) {
+                let source = if key.is_secret() { key.display(Some(source)) } else { source.into() };
                 let tip = format!("Use {} · {source}", editor.side.reverse().target());
                 controls = controls.child(
                     self.hit(("copy", key as usize), tip.clone(), Action::Edit(Edit::Copy(key)), cx)
@@ -408,22 +440,41 @@ impl Dashboard {
                     }
                     controls = controls.child(choices);
                 }
-                Control::Text | Control::Number(..) => {
+                Control::Text | Control::Number(..) | Control::Key => {
                     let numeric = matches!(key.control(), Control::Number(..));
+                    let secret = key.is_secret();
+                    let field = div()
+                        .w(px(if numeric {
+                            112.
+                        } else if compact {
+                            201.
+                        } else if secret {
+                            336.
+                        } else {
+                            248.
+                        }))
+                        .when(numeric || secret || key == DeviceAddress, |el| {
+                            el.font_family("monospace")
+                        });
                     controls = controls
                         .when(numeric, |el| el.child(self.stepper(key, -1, cx)))
-                        .child(
-                            div()
-                                .w(px(if numeric {
-                                    112.
-                                } else if compact {
-                                    201.
-                                } else {
-                                    248.
-                                }))
-                                .when(numeric || key == DeviceAddress, |el| el.font_family("monospace"))
-                                .child(form.fields[&key].clone()),
-                        )
+                        .child(if hidden {
+                            // Stands in for the input, so nothing shifts on reveal.
+                            field.child(
+                                row()
+                                    .h(px(36.))
+                                    .px(px(10.))
+                                    .gap(px(8.))
+                                    .rounded(px(8.))
+                                    .bg(p.hover)
+                                    .text_size(px(14.))
+                                    .text_color(p.muted)
+                                    .child(Glyph::Lock.draw(14., p.muted))
+                                    .child(key.display(value)),
+                            )
+                        } else {
+                            field.child(form.fields[&key].clone())
+                        })
                         .when(numeric, |el| el.child(self.stepper(key, 1, cx)));
                 }
             }
@@ -448,6 +499,7 @@ impl Dashboard {
                     .when(
                         !changed
                             && value.is_some()
+                            && (!key.is_key() || key.optional_key())
                             && !Setting::LOCATION.contains(&key)
                             && !Setting::TIMING.contains(&key)
                             && !Setting::HARDWARE.contains(&key),
@@ -461,7 +513,10 @@ impl Dashboard {
                                 )
                                 .size(px(28.))
                                 .justify_center()
-                                .tooltip(|_, cx| cx.new(|_| Tip("Reset to default".into())).into())
+                                .tooltip(move |_, cx| {
+                                    let tip = if key.is_key() { "Remove" } else { "Reset to default" };
+                                    cx.new(|_| Tip(tip.into())).into()
+                                })
                                 .child(Glyph::Close.draw(14., p.muted)),
                             )
                         },
@@ -477,7 +532,7 @@ impl Dashboard {
             .border_t_1()
             .border_color(p.line);
         line = line.child(row().gap(px(8.)).min_h(px(36.)).child(label).child(controls));
-        if key == Icon && form.locked.is_none() {
+        if key == Icon && !form.frozen(key) {
             let mut icons = row().justify_end().gap(px(6.)).pr(px(32.));
             for (i, (name, icon)) in Glyph::PRESETS.into_iter().enumerate() {
                 icons = icons.child(
@@ -509,6 +564,7 @@ impl Dashboard {
             Group::Identity => Glyph::Tag,
             Group::Timing => Glyph::Clock,
             Group::Hardware => Glyph::Chip,
+            Group::Keys => Glyph::Lock,
             Group::Details => Glyph::Bluetooth,
         };
         self.hit(("section", group as usize), title, Action::Edit(Edit::Expand(group)), cx)
@@ -621,6 +677,7 @@ impl Dashboard {
             (Group::Identity, "Appearance", &[Icon, Class, Appearance][..]),
             (Group::Timing, "Connection timing", &Setting::TIMING[..]),
             (Group::Hardware, "Hardware IDs", &Setting::HARDWARE[..]),
+            (Group::Keys, "Pairing keys", &Setting::KEYS[..]),
             (Group::Details, "Pairing details", &[][..]),
         ] {
             let available = |f: &&Setting| f.supports(editor.side, device);
@@ -659,6 +716,29 @@ impl Dashboard {
                         Action::Edit(Edit::HardwareReset),
                         cx,
                     )));
+                }
+                Group::Keys => {
+                    let note = form.sealed.clone().filter(|_| form.locked != form.sealed);
+                    let caution = "Anyone who sees these keys can connect as this device.";
+                    let (label, icon) = if form.revealed {
+                        ("Hide keys", Glyph::EyeOff)
+                    } else {
+                        ("Show keys", Glyph::Eye)
+                    };
+                    body = body.child(
+                        row()
+                            .flex_none()
+                            .py(px(4.))
+                            .pl(px(4.))
+                            .gap(px(8.))
+                            .child(
+                                self.subtle(note.unwrap_or_else(|| caution.into()))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_color(p.warn),
+                            )
+                            .child(self.text_button(label, Some(icon), Action::Edit(Edit::Reveal), cx)),
+                    );
                 }
                 Group::Details => {
                     for (name, value) in [("Adapter".to_owned(), device.id.adapter.to_string())]

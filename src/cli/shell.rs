@@ -6,8 +6,8 @@ use std::{
     io::{self, Write},
 };
 
-const GUIDE: &str = r#"Inspect     list    show DEVICE    nearby DEVICE    settings
-            export-config FILE.json [--os linux|windows] [--device DEVICE]
+const GUIDE: &str = r#"Inspect     list    show DEVICE [--keys]    nearby DEVICE    settings
+            export-config FILE.json [--os linux|windows] [--device DEVICE] [--keys]
 Queue       sync linux|windows DEVICE|all    match WINDOWS LINUX
             import-config FILE.json
             add linux|windows DEVICE         remove linux|windows DEVICE
@@ -131,18 +131,16 @@ fn handle(
                     && args.drive.is_none()
                     && !args.verbatim
                     && !args.json,
-                "Use export-config FILE.json [--os linux|windows] [--device DEVICE]."
+                "Use export-config FILE.json [--os linux|windows] [--device DEVICE] [--keys]."
             );
             let device = args.device.as_deref().map(|s| devices.selector(s)).transpose()?;
-            super::export_config(
-                &session.report,
-                args.export_file.as_deref().unwrap(),
-                args.os,
-                device.as_deref(),
-                false,
-            )?;
+            let file = args.export_file.as_deref().unwrap();
+            super::export_config(&session.report, file, &args, device.as_deref())?;
         }
-        ["show", selector] => view::show(&session.report, &devices.selector(selector)?, false)?,
+        ["show", selector] | ["show", selector, "--keys"] | ["show", "--keys", selector] => {
+            let keys = words.len() == 3;
+            view::show(&session.report, &devices.selector(selector)?, false, keys)?
+        }
         ["nearby", selector] => nearby(&session.report, &devices.selector(selector)?, false)?,
         ["queue"] => view::print_lines(&view::lines(batch, &session.report)?, false, false),
         ["drop", row] => {

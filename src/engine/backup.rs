@@ -67,7 +67,8 @@ impl Journal {
             .zip(self.selection.settings.iter().cloned())
             .filter(|(_, e)| !self.selection.adding(e.id, e.target))
             .collect();
-        Some(History { devices, actions, settings })
+        let creations = self.selection.creations.iter().map(|c| (c.device(), c.target)).collect();
+        Some(History { devices, actions, settings, creations })
     }
 }
 
@@ -181,12 +182,13 @@ impl Backup {
             );
             let current = match saved.target {
                 Target::Linux { from, to } => {
+                    let selection = &self.journal.selection;
                     let completed = from == to
-                        && self.journal.selection.actions.iter().any(|a| {
-                            a.id == to
-                                && a.target == Direction::ToLinux
-                                && a.operation == Operation::Add
-                        });
+                        && (selection.adding(to, Direction::ToLinux)
+                            || selection
+                                .creations
+                                .iter()
+                                .any(|c| c.id == to && c.target == Direction::ToLinux));
                     ensure!(
                         from.adapter == to.adapter
                             && ((self.journal.selection.destination(from, Direction::ToLinux)? == to
@@ -207,15 +209,18 @@ impl Backup {
                     Zeroizing::new(info.as_bytes().to_vec())
                 }
                 Target::Directory { id } => {
-                    let action = self
-                        .journal
-                        .selection
+                    let selection = &self.journal.selection;
+                    let created = selection
+                        .creations
+                        .iter()
+                        .any(|c| c.target == Direction::ToLinux && c.id == id);
+                    let action = selection
                         .actions
                         .iter()
                         .find(|a| a.target == Direction::ToLinux && a.id == id)
-                        .context(UNDO_STALE)?;
+                        .map(|a| a.operation);
                     let live = directory::snapshot(root, id)?;
-                    let added = action.operation == Operation::Add;
+                    let added = created || action.context(UNDO_STALE)? == Operation::Add;
                     ensure!(original.is_empty() == added && live.is_empty() != added, UNDO_STALE);
                     directory::unpack(if added { &live } else { &original })?;
                     live
@@ -229,6 +234,12 @@ impl Backup {
                                 .actions
                                 .iter()
                                 .any(|a| a.target == Direction::ToWindows)
+                                || self
+                                    .journal
+                                    .selection
+                                    .creations
+                                    .iter()
+                                    .any(|c| c.target == Direction::ToWindows)
                                 || self
                                     .journal
                                     .selection

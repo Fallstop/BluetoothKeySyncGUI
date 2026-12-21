@@ -1,5 +1,6 @@
 //! Preserve fields outside the selected changes, including unknown groups,
 //! signing counters, comments and line endings.
+mod keys;
 mod preferences;
 pub(super) use preferences::apply as apply_settings;
 use std::{
@@ -92,7 +93,7 @@ pub(super) fn parse(info: &str, address: Address) -> Result<Option<Bond>> {
         if matches!(section, "General" | "DeviceID" | "ConnectionParameters") && previous.is_some() {
             duplicate = true;
         }
-        if ROLES.contains(&section) || matches!(section, "LinkKey" | "IdentityResolvingKey") {
+        if keys::SECTIONS.contains(&section) {
             ensure!(previous.is_none(), "Duplicate Linux pairing field");
         }
     }
@@ -115,6 +116,7 @@ pub(super) fn parse(info: &str, address: Address) -> Result<Option<Bond>> {
             Some("public") => Some(false),
             _ => None,
         },
+        keys: keys::read(&fields),
         ..Bond::default()
     };
     if bond.classic.is_some() && get("LinkKey", "Type").and_then(|v| v.parse::<u8>().ok()) == Some(3) {
@@ -204,11 +206,15 @@ pub(super) fn create(source: &Bond) -> Result<Zeroizing<String>> {
         // explicit Authenticated flag as evidence of authentication.
         let secure = le.rand == 0 && le.ediv == 0 && le.size == 16;
         let ty = le.auth.unwrap_or(0) | if secure { 2 } else { 0 };
-        writeln!(
-            info,
-            "\n[LongTermKey]\nKey=_\nAuthenticated={ty}\nEncSize={}\nEDiv=_\nRand=_",
-            le.size
-        )?;
+        // A record saved from a file can hold only the peripheral-role key.
+        let groups = if source.peripheral_only { &ROLES[1..] } else { &ROLES[..1] };
+        for group in groups {
+            writeln!(
+                info,
+                "\n[{group}]\nKey=_\nAuthenticated={ty}\nEncSize={}\nEDiv=_\nRand=_",
+                le.size
+            )?;
+        }
         changes.push(Change::LowEnergy);
         if source.identity.is_some() {
             info.push_str("\n[IdentityResolvingKey]\nKey=_\n");
@@ -419,6 +425,7 @@ pub(super) fn inventory(root: &Path) -> Result<Inventory> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Setting;
     const LE: &str = "Key=01010101010101010101010101010101\nAuthenticated=3\nEncSize=16\nEDiv=0\nRand=0x01000000000000FF\n";
 
     #[test]
@@ -438,7 +445,11 @@ mod tests {
                 .replace(&"01".repeat(16), &"02".repeat(16))
                 .replace("0x01000000000000FF", &u64::MAX.to_string())
         );
-        assert!(parse(&edited, address).unwrap().unwrap() == b);
+        let saved = parse(&edited, address).unwrap().unwrap();
+        assert!(saved.le == b.le);
+        assert_eq!(saved.keys[&Setting::PeripheralKey], "02".repeat(16));
+        assert_eq!(saved.keys[&Setting::PeripheralRand], u64::MAX.to_string());
+        assert!(!saved.keys.contains_key(&Setting::LongTermKey));
     }
 
     #[test]

@@ -303,6 +303,7 @@ impl Dashboard {
                 .iter()
                 .map(|&link| self.target_of(link))
                 .chain(self.queue.settings.iter().map(|s| s.target))
+                .chain(self.queue.creations.iter().map(|c| c.target))
                 .chain(self.queue.actions.iter().map(|s| s.target)),
         )
     }
@@ -315,6 +316,7 @@ impl Dashboard {
                 .iter()
                 .map(|(_, target)| *target)
                 .chain(backup.settings.iter().map(|(_, s)| s.target))
+                .chain(backup.creations.iter().map(|(_, target)| *target))
                 .chain(backup.actions.iter().map(|(_, a)| a.target)),
         )
     }

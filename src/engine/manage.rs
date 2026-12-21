@@ -11,9 +11,9 @@ use super::{
     regf::Editor,
     store::{Edit, Target, digest, hive_bytes},
 };
-use crate::{DeviceAction, Direction, Id, Operation, Pair, Report};
+use crate::{DeviceAction, Direction, Id, Operation, Pair, Report, Selection};
 
-fn can_import(source: &Bond, id: Id, other: &Inventory) -> Result<()> {
+pub(super) fn can_import(source: &Bond, id: Id, other: &Inventory) -> Result<()> {
     ensure!(source.issue.is_none() && !other.entries.contains_key(&id), STALE);
     ensure!(id.adapter != id.address, "The device and adapter addresses must differ.");
     ensure!(
@@ -92,25 +92,36 @@ fn verify(source: &Bond, dest: &Bond, id: Id, target: Direction) -> Result<()> {
 impl Engine {
     /// Each add is compared with the original destination inventory. Check
     /// the other pending additions too, before building any temporary edits.
-    pub(super) fn check_imports(&self, actions: &[DeviceAction]) -> Result<()> {
-        let mut imports: Vec<(Direction, Id, &Bond)> = Vec::new();
-        for action in actions.iter().filter(|a| a.operation == Operation::Add) {
-            let id = action.id;
+    pub(super) fn check_imports(&self, plan: &Selection, created: &[Bond]) -> Result<()> {
+        let mut pending = Vec::new();
+        for action in plan.actions.iter().filter(|a| a.operation == Operation::Add) {
             let inventory = match action.target {
                 Direction::ToLinux => &self.windows.inventory,
                 Direction::ToWindows => &self.linux,
             };
-            let source = inventory.entries.get(&id).context(STALE)?;
+            pending.push((action.target, action.id, inventory.entries.get(&action.id).context(STALE)?));
+        }
+        for (creation, bond) in plan.creations.iter().zip(created) {
+            let existing = match creation.target {
+                Direction::ToLinux => &self.linux,
+                Direction::ToWindows => &self.windows.inventory,
+            };
+            // Refuse a doomed request before the Bluetooth service is paused.
+            can_import(bond, creation.id, existing)?;
+            pending.push((creation.target, creation.id, bond));
+        }
+        let mut imports: Vec<(Direction, Id, &Bond)> = Vec::new();
+        for (target, id, source) in pending {
             if source.identity.is_some() {
                 ensure!(
-                    !imports.iter().any(|(target, peer, previous)| {
-                        *target == action.target
+                    !imports.iter().any(|(other, peer, previous)| {
+                        *other == target
                             && peer.adapter == id.adapter
                             && source.shares_identity(previous)
                     }),
                     "Two additions share a Bluetooth identity. Choose just one address for this device."
                 );
-                imports.push((action.target, id, source));
+                imports.push((target, id, source));
             }
         }
         Ok(())
@@ -157,7 +168,8 @@ impl Engine {
     pub(super) fn registry_edits(
         &self,
         pairs: &[&Pair],
-        plan: &crate::Selection,
+        plan: &Selection,
+        created: &[Bond],
         bytes: &mut [u8],
     ) -> Result<Vec<Edit>> {
         let mut edits = if pairs.is_empty() { vec![] } else { self.prepare_windows(pairs, bytes)? };
@@ -167,7 +179,13 @@ impl Engine {
         for change in plan.settings.iter().filter(|e| e.target == Direction::ToWindows) {
             settings.entry(change.id).or_insert_with(Vec::new).push(change);
         }
-        if selected.is_empty() && settings.is_empty() {
+        let creations: Vec<_> = plan
+            .creations
+            .iter()
+            .zip(created)
+            .filter(|(creation, _)| creation.target == Direction::ToWindows)
+            .collect();
+        if selected.is_empty() && settings.is_empty() && creations.is_empty() {
             return Ok(edits);
         }
         // Edits to a controller can share a page with updates. Produce a
@@ -186,14 +204,20 @@ impl Engine {
                 Operation::Remove => self.windows.remove(&mut editor, id)?,
             }
         }
+        for (creation, source) in &creations {
+            self.create_windows(&mut editor, creation, source)?;
+        }
         for (&id, changes) in &settings {
-            let preferences: Vec<_> = changes
+            let (keys, preferences): (Vec<_>, Vec<_>) = changes
                 .iter()
                 .copied()
                 .filter(|e| !crate::Setting::LOCATION.contains(&e.field))
-                .collect();
+                .partition(|e| e.field.is_key());
             if !preferences.is_empty() {
                 self.windows.preferences(&mut editor, id, &preferences)?;
+            }
+            if !keys.is_empty() {
+                self.windows.keys(&mut editor, id, &keys)?;
             }
             let to = plan.destination(id, Direction::ToWindows)?;
             let kind = changes
@@ -227,24 +251,35 @@ impl Engine {
                 Operation::Remove => ensure!(!results.contains_key(&id), VERIFY),
             }
         }
+        for (creation, source) in &creations {
+            let saved = results.remove(&creation.id).context(VERIFY)?;
+            let cached = saved.settings.unavailable.is_none();
+            ensure!(super::create::matches(creation, source, &saved, cached), VERIFY);
+        }
         for (id, previous) in &self.windows.inventory.entries {
             if selected.iter().any(|a| a.id == *id && a.operation == Operation::Remove) {
                 continue;
             }
-            let to = plan.destination(*id, Direction::ToWindows)?;
+            let target = Direction::ToWindows;
+            let to = plan.destination(*id, target)?;
             let current = results.remove(&to).context(VERIFY)?;
             let changed = settings.contains_key(id);
+            let keyed = changed && settings[id].iter().any(|e| e.field.is_key());
             if changed {
-                let expected =
-                    previous.settings.edited_preferences(&plan.settings, *id, Direction::ToWindows);
+                let expected = previous.settings.edited_preferences(&plan.settings, *id, target);
+                let keys = crate::split(crate::edited(&previous.keys, &plan.settings, *id, target)).1;
                 let kind = settings[id]
                     .iter()
                     .find(|e| e.field == crate::Setting::AddressType)
                     .map(|e| e.value.as_deref() == Some("static"))
                     .or(previous.random);
+                // Keys can be edited where the shared display cache cannot.
+                let cache = settings[id].iter().any(|e| !e.field.is_key());
                 ensure!(
                     current.settings.values == expected
-                        && current.settings.unavailable.is_none()
+                        && current.settings.unavailable
+                            == previous.settings.unavailable.clone().filter(|_| !cache)
+                        && current.keys == keys
                         && current.random == kind,
                     VERIFY
                 );
@@ -254,10 +289,11 @@ impl Engine {
                 ensure!(check.blocked.is_none() && check.changes.is_empty(), VERIFY);
             } else if changed {
                 ensure!(
-                    current.le == previous.le
-                        && current.classic == previous.classic
-                        && current.identity == previous.identity
-                        && current.issue == previous.issue,
+                    current.issue == previous.issue
+                        && (keyed
+                            || (current.le == previous.le
+                                && current.classic == previous.classic
+                                && current.identity == previous.identity)),
                     VERIFY
                 );
             } else {
