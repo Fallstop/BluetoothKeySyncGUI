@@ -58,7 +58,12 @@ pub(super) fn annotate(
             }
         });
         match preview {
-            Ok(destination) => report.additions.push((Direction::ToLinux, destination)),
+            Ok(mut destination) => {
+                for field in crate::Setting::LOCATION {
+                    destination.settings.values.remove(&field);
+                }
+                report.additions.push((Direction::ToLinux, destination))
+            }
             Err(e) => device.import_issue = Some(e.to_string()),
         }
     }
@@ -182,7 +187,22 @@ impl Engine {
             }
         }
         for (&id, changes) in &settings {
-            self.windows.preferences(&mut editor, id, changes)?;
+            let preferences: Vec<_> = changes
+                .iter()
+                .copied()
+                .filter(|e| !crate::Setting::LOCATION.contains(&e.field))
+                .collect();
+            if !preferences.is_empty() {
+                self.windows.preferences(&mut editor, id, &preferences)?;
+            }
+            let to = plan.destination(id, Direction::ToWindows)?;
+            let kind = changes
+                .iter()
+                .find(|e| e.field == crate::Setting::AddressType)
+                .map(|e| e.value.as_deref() == Some("static"));
+            if to != id || kind.is_some() {
+                self.windows.correct_address(&mut editor, id, to, kind)?;
+            }
         }
         drop(editor);
 
@@ -197,7 +217,8 @@ impl Engine {
                         let target = Direction::ToWindows;
                         let defaults = &self.report.editable(plan, id, target)?.settings;
                         ensure!(
-                            dest.settings.values == defaults.edited(&plan.settings, id, target)
+                            dest.settings.values
+                                == defaults.edited_preferences(&plan.settings, id, target)
                                 && dest.settings.unavailable.is_none(),
                             VERIFY
                         );
@@ -210,12 +231,21 @@ impl Engine {
             if selected.iter().any(|a| a.id == *id && a.operation == Operation::Remove) {
                 continue;
             }
-            let current = results.remove(id).context(VERIFY)?;
+            let to = plan.destination(*id, Direction::ToWindows)?;
+            let current = results.remove(&to).context(VERIFY)?;
             let changed = settings.contains_key(id);
             if changed {
-                let expected = previous.settings.edited(&plan.settings, *id, Direction::ToWindows);
+                let expected =
+                    previous.settings.edited_preferences(&plan.settings, *id, Direction::ToWindows);
+                let kind = settings[id]
+                    .iter()
+                    .find(|e| e.field == crate::Setting::AddressType)
+                    .map(|e| e.value.as_deref() == Some("static"))
+                    .or(previous.random);
                 ensure!(
-                    current.settings.values == expected && current.settings.unavailable.is_none(),
+                    current.settings.values == expected
+                        && current.settings.unavailable.is_none()
+                        && current.random == kind,
                     VERIFY
                 );
             }
@@ -227,7 +257,6 @@ impl Engine {
                     current.le == previous.le
                         && current.classic == previous.classic
                         && current.identity == previous.identity
-                        && current.random == previous.random
                         && current.issue == previous.issue,
                     VERIFY
                 );

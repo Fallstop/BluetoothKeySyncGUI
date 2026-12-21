@@ -53,7 +53,7 @@ fn source(path: Option<&Path>) -> Result<Source> {
 }
 
 fn connect(args: &Args) -> Result<Session> {
-    ensure!(!rustix::process::geteuid().is_root(), "Start Bluetooth Key Sync as your regular user.");
+    ensure!(!rustix::process::geteuid().is_root(), "Start Keyway as your regular user.");
     let source = source(args.drive.as_deref())?;
     let terminal = io::stdin().is_terminal();
     let mut state = Session::connect_with_agent(&source, !args.read_only, terminal)?;
@@ -142,6 +142,25 @@ fn standalone_export(opts: &Args, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn export_config(
+    report: &Report,
+    path: &Path,
+    os: Option<Direction>,
+    device: Option<&str>,
+    machine: bool,
+) -> Result<()> {
+    let id = device.map(|s| plan::resolve(report, s, os)).transpose()?;
+    let mut config = crate::configuration::Configuration::capture(report);
+    config.retain(|side, peer| os.is_none_or(|target| side == target) && id.is_none_or(|v| v == peer));
+    config.save(path)?;
+    let windows = config.windows.len();
+    let linux = config.linux.len();
+    view::output(machine, json!({"file":path,"windows":windows,"linux":linux}), || {
+        println!("{windows} Windows · {linux} Linux · {}", path.display());
+    });
+    Ok(())
+}
+
 fn execute(
     session: &mut Session,
     batch: &mut Batch,
@@ -157,8 +176,25 @@ fn execute(
     if !apply {
         return Ok(());
     }
+    if batch.extras.pairings.iter().any(|p| p.manual_pin) {
+        ensure!(
+            !machine && io::stdin().is_terminal(),
+            "Enter pairing codes in an interactive terminal."
+        );
+    }
     confirm(yes, machine)?;
-    let outcome = batch.extras.apply(session, batch.plan.clone())?;
+    let outcome = batch.extras.apply(session, batch.plan.clone(), |request| {
+        let prompt = format!(
+            "{} · {} · {} ({})  ",
+            request.name,
+            request.peer,
+            if request.numeric { "Passkey" } else { "PIN" },
+            request.hint()
+        );
+        if let Ok(text) = rpassword::prompt_password(prompt) {
+            request.respond(Zeroizing::new(text));
+        }
+    })?;
     // Live pairing and exporting a file can fail after the stores have been
     // committed. The same queue must never run a second time on retry.
     *batch = Batch::default();
@@ -219,6 +255,13 @@ pub fn run(arguments: &[OsString]) -> Result<()> {
             match command {
                 List => view::list(&session.report, opts.json),
                 Show => view::show(&session.report, opts.device.as_deref().unwrap(), opts.json)?,
+                ExportConfig => export_config(
+                    &session.report,
+                    opts.export_file.as_deref().unwrap(),
+                    opts.os,
+                    opts.device.as_deref(),
+                    opts.json,
+                )?,
                 Nearby => nearby(&session.report, opts.device.as_deref().unwrap(), opts.json)?,
                 Shell => shell::run(&mut session)?,
                 Review | Apply => {

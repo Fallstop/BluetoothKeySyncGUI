@@ -1,5 +1,6 @@
 //! Existing pairings use fixed-width updates. Explicit additions and
 //! removals are staged separately against the selected control set.
+mod identity;
 mod manage;
 mod preferences;
 use std::collections::BTreeMap;

@@ -67,7 +67,8 @@ impl Windows {
                 let field = match edit.field {
                     Class | Appearance => Field::number(key, text.parse()?),
                     _ => {
-                        let kind = old.map_or(3, |v| v.kind);
+                        let kind =
+                            old.map_or(if edit.field == FriendlyName { 1 } else { 3 }, |v| v.kind);
                         let wide = kind != 3
                             || old.is_some_and(|v| {
                                 v.data.strip_suffix(&[0]).unwrap_or(v.data).contains(&0)

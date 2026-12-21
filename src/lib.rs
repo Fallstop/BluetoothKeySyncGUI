@@ -2,6 +2,7 @@
 
 pub mod cli;
 mod companion;
+mod configuration;
 pub mod discovery;
 mod engine;
 mod model;

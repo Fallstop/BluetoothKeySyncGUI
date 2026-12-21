@@ -8,7 +8,9 @@ use std::{
 };
 
 use crate::{Address, Device, Id};
+mod pin;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use pin::Prompt;
 use zbus::{
     blocking::{
         Connection, Proxy,
@@ -37,12 +39,13 @@ pub(crate) struct Nearby {
 
 pub(crate) enum Event {
     Results(Vec<Nearby>),
+    Pin(Prompt),
     Paired,
     Ended(String),
 }
 
 pub(crate) struct Search {
-    tx: mpsc::Sender<Nearby>,
+    tx: mpsc::Sender<(Nearby, bool)>,
     pub items: Vec<Nearby>,
     pub selected: Option<Nearby>,
 }
@@ -52,6 +55,11 @@ impl Search {
         let (tx, rx) = mpsc::channel();
         let (send, receive) = async_channel::unbounded();
         thread::Builder::new().name("pairing".into()).spawn(move || {
+            #[cfg(test)]
+            if std::env::var_os("BKS_UI_TEST_DIR").is_some() {
+                tests::simulate_pairing(device, rx, send);
+                return;
+            }
             let result = Builder::system()
                 .and_then(|builder| builder.method_timeout(Duration::from_secs(110)).build())
                 .context("Cannot contact Bluetooth. Check that BlueZ is running.")
@@ -63,10 +71,10 @@ impl Search {
         Ok((Self { tx, items: Vec::new(), selected: None }, receive))
     }
 
-    pub fn pair(&self) -> Result<()> {
+    pub fn pair(&self, pin: bool) -> Result<()> {
         let selected = self.selected.clone().context("Select the accessory you want to pair.")?;
         ensure!(self.items.contains(&selected), CHANGED);
-        self.tx.send(selected).context(CHANGED)
+        self.tx.send((selected, pin)).context(CHANGED)
     }
 }
 
@@ -186,15 +194,16 @@ impl Drop for Discovery<'_> {
 fn run(
     bus: Connection,
     device: Device,
-    rx: Receiver<Nearby>,
+    rx: Receiver<(Nearby, bool)>,
     out: &async_channel::Sender<Event>,
 ) -> Result<()> {
-    let manager = ObjectManagerProxy::builder(&bus).destination(BLUEZ)?.path("/")?.build()?;
+    let owner = DBusProxy::new(&bus)?.get_name_owner(BLUEZ.try_into()?).context(NO_RADIO)?;
+    let manager = ObjectManagerProxy::builder(&bus).destination(owner.clone())?.path("/")?.build()?;
     let snapshot = || manager.get_managed_objects().context(NO_RADIO);
     let initial = snapshot()?;
     let adapter = radio(&initial, device.id.adapter)?;
     let cached = initial.into_keys().collect();
-    let proxy = Proxy::new(&bus, BLUEZ, adapter.as_str(), ADAPTER)?;
+    let proxy = Proxy::new(&bus, owner.clone(), adapter.as_str(), ADAPTER)?;
     proxy
         .call::<_, _, ()>("StartDiscovery", &())
         .context("Cannot search. Turn on Bluetooth and try again.")?;
@@ -212,18 +221,20 @@ fn run(
         if Instant::now() >= deadline {
             bail!("Search ended. Put the device in pairing mode and try again.");
         }
-        let choice = match rx.recv_timeout(Duration::from_millis(800)) {
+        let (choice, manual) = match rx.recv_timeout(Duration::from_millis(800)) {
             Ok(choice) => choice,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
-        // Re-read object identity before handing control to the default agent.
+        // Re-read object identity before asking this daemon to initiate pairing.
         ensure!(
             last.contains(&choice)
                 && candidates(&snapshot()?, &device, &adapter, &cached)?.contains(&choice),
             CHANGED
         );
-        let peer = Proxy::new(&bus, BLUEZ, choice.path.as_str(), DEVICE)?;
+        let peer = Proxy::new(&bus, owner.clone(), choice.path.as_str(), DEVICE)?;
+        let agent =
+            manual.then(|| pin::Registration::start(&bus, owner.as_str(), &choice, out)).transpose()?;
         peer.call::<_, _, ()>("Pair", &()).map_err(|error| {
             let message = if let zbus::Error::MethodError(name, _, _) = &error {
                 match name.as_str() {
@@ -242,6 +253,7 @@ fn run(
                         "Could not reach the accessory. Put it back in pairing mode and try again."
                     }
                     "org.freedesktop.DBus.Error.UnknownObject" => CHANGED,
+                    _ if manual => "Check the PIN or try system pairing.",
                     _ => NO_AGENT,
                 }
             } else {
@@ -251,6 +263,7 @@ fn run(
         })?;
         // BlueZ may have replaced a temporary object with the saved identity.
         // The worker refresh checks for a real bond in the resulting store.
+        drop(agent);
         drop(_scan);
         let _ = out.send_blocking(Event::Paired);
         return Ok(());
@@ -263,6 +276,8 @@ pub(crate) fn pair_selected(
     device: Device,
     address: Address,
     expected_name: Option<&str>,
+    manual: bool,
+    prompt: &impl Fn(Prompt),
 ) -> Result<()> {
     let (mut search, events) = Search::start(device)?;
     let mut requested = false;
@@ -277,10 +292,11 @@ pub(crate) fn pair_selected(
                 );
                 search.selected = Some(peer.clone());
                 search.items = items;
-                search.pair()?;
+                search.pair(manual)?;
                 requested = true;
             }
             Event::Results(_) => {}
+            Event::Pin(request) => prompt(request),
             Event::Paired => return Ok(()),
             Event::Ended(message) => bail!("{message}"),
         }

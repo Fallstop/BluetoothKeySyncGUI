@@ -323,3 +323,164 @@ fn bulk_sync_respects_exact_overrides_removals_and_address_moves_in_any_order() 
     }
     Ok(())
 }
+
+#[test]
+fn configuration_is_portable_and_restores_only_reviewed_settings() -> Result<()> {
+    use crate::configuration::Configuration;
+    let mut session = open(true)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Keyway.json");
+    let initial = session.report.clone();
+    export_config(&initial, &path, None, None, true)?;
+    let file = std::fs::read_to_string(&path)?;
+    let doc: serde_json::Value = serde_json::from_str(&file)?;
+    for system in ["linux", "windows"] {
+        let rows = doc[system].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0]["adapter"], "02:10:20:30:40:50");
+        assert_eq!(rows[0]["address"], "C2:B0:34:17:00:01");
+        assert_eq!(rows[0]["settings"]["address-type"], "static");
+        assert!(rows[0]["settings"].get("address").is_none());
+    }
+    for excluded in
+        ["LTK", "IRK", "LinkKey", "passkey", "PIN", "backup", "undo", "facts", "identity", "ERand"]
+    {
+        assert!(!file.contains(excluded));
+    }
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o077, 0);
+    assert!(export_config(&initial, &path, None, None, false).is_err());
+    let mut batch = Batch::default();
+    batch.stage(&initial, &parse("apply --set-windows WH-1000XM5 name=Studio --set-linux WH-1000XM5 alias=Desk --set-linux WH-1000XM5 wake=on")?.changes)?;
+    session.sync(batch.plan)?;
+    let mut restore = Batch::default();
+    restore.stage(&session.report, &[args::Change::Import(path.clone())])?;
+    assert_eq!(restore.plan.len(), 3);
+    assert!(restore.plan.actions.is_empty() && restore.plan.links.is_empty() && restore.plan.mixed());
+    let changed = session.report.clone();
+    execute(&mut session, &mut restore, false, false, true)?;
+    assert_eq!(session.report, changed);
+    session.sync(restore.plan)?;
+    assert_eq!(Configuration::capture(&session.report).len(), 12);
+    assert_eq!(session.report.pairs, initial.pairs);
+    session.undo()?;
+    assert_eq!(session.report.pairs, changed.pairs);
+    let single = dir.path().join("one.json");
+    export_config(&initial, &single, Some(ToLinux), Some("WH-1000XM5"), false)?;
+    let only = Configuration::load(&single)?;
+    assert!(only.windows.is_empty() && only.linux.len() == 1 && only.linux[0].name == "WH-1000XM5");
+    Ok(())
+}
+
+#[test]
+fn configuration_files_reject_invalid_inputs_and_do_not_override_user_edits() -> Result<()> {
+    use crate::configuration::Configuration;
+    let report = open(true)?.report.clone();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("valid.json");
+    Configuration::capture(&report).save(&path)?;
+    let text = std::fs::read_to_string(&path)?;
+    let invalid = dir.path().join("bad.json");
+    for (key, replacement) in [
+        (r#""version": 1"#, r#""version": 100"#),
+        (r#""alias": null"#, r#""alias": "One", "alias": "Two""#),
+        (r#""alias": null"#, r#""alias": "Desk\nFoo""#),
+        (r#""alias": null"#, r#""pairing-key": "invalid""#),
+        (r#""alias": null"#, r#""address": "C2:B0:34:17:00:77""#),
+        (r#""address-type": "static""#, r#""address-type": null"#),
+        ("C2:B0:34:17:00:01", "C2:B0:34:17:00:02"),
+        ("02:10:20:30:40:50", "bad-address"),
+    ] {
+        assert!(text.contains(key), "{key}");
+        std::fs::write(&invalid, text.replacen(key, replacement, 1))?;
+        assert!(Configuration::load(&invalid).is_err(), "{key}");
+    }
+    let link = dir.path().join("link.json");
+    std::os::unix::fs::symlink(&path, &link)?;
+    assert!(Configuration::load(&link).is_err());
+    assert!(Configuration::capture(&report).save(&link).is_err());
+    assert_eq!(std::fs::read_to_string(&path)?, text);
+    assert!(Configuration::load(dir.path()).is_err());
+    std::fs::File::create(&invalid)?.set_len(9 * 1024 * 1024)?;
+    assert!(Configuration::load(&invalid).is_err());
+    let mut batch = Batch::default();
+    batch.stage(&report, &parse("review --set-linux 'MX Master 3S' alias=First")?.changes)?;
+    let snapshot = batch.plan.clone();
+    std::fs::write(&invalid, text.replacen(r#""alias": null"#, r#""alias": "Second""#, 1))?;
+    assert!(batch.stage(&report, &[args::Change::Import(invalid)]).is_err());
+    assert_eq!(batch.plan, snapshot);
+    let mut locked = report;
+    locked.read_only = Some("Locked".into());
+    let restore = Configuration::load(&path)?.restore(&locked, &crate::Selection::default())?;
+    assert_eq!((restore.skipped.len(), restore.unchanged), (6, 6));
+    assert!(restore.plan.is_empty());
+    Ok(())
+}
+
+#[test]
+fn configuration_and_address_commands_have_strict_scope() -> Result<()> {
+    for bad in [
+        "export-config",
+        "export-config test.json other.json",
+        "list --os windows",
+        "export-config x.json --os apple",
+        "export-config y.json --yes",
+        "export-config --to-linux x test.json",
+        "review --set-linux Mouse address=invalid",
+        "review --set-windows Mouse address-type=temporary",
+        "apply --import-config",
+        "list --import-config file.json",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    let export = parse("export-config 'BT settings.json' --device 'MX Master 3S' --os linux")?;
+    assert_eq!(export.os, Some(ToLinux));
+    assert_eq!(export.device.as_deref(), Some("MX Master 3S"));
+    assert!(export.read_only);
+    let edits = parse("review --set-windows 'MX Master 3S' address=d21020304050")?;
+    let mut batch = Batch::default();
+    let report = open(true)?.report.clone();
+    batch.stage(&report, &edits.changes)?;
+    assert_eq!(batch.plan.settings[0].value.as_deref(), Some("D2:10:20:30:40:50"));
+    Ok(())
+}
+
+#[test]
+fn a_partial_configuration_matches_both_addresses_and_skips_different_transports() -> Result<()> {
+    use crate::configuration::Configuration;
+    let mut session = open(true)?;
+    let before = session.report.clone();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("subset.keyway.json");
+    let record = |adapter: &str, address: &str, transport: &str, settings: serde_json::Value| json!({"name":"Reused", "adapter":adapter, "address":address, "transport":transport, "settings":settings});
+    let adapter = "02:10:20:30:40:50";
+    let mouse = "C2:B0:34:17:00:01";
+    let mut doc = json!({
+        "format":"keyway.bluetooth", "version":1,
+        "windows": [record(adapter, mouse, "Classic", json!({"friendly-name":"Wrong transport"}))],
+        "linux":[
+            record("02:10:20:30:40:51", mouse, "LowEnergy", json!({"alias":"Wrong adapter"})),
+            record(adapter, "C2:B0:34:17:00:FF", "LowEnergy", json!({"alias":"Wrong device"})),
+            record(adapter, mouse, "LowEnergy", json!({"alias":"Desk mouse"}))
+        ]
+    });
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    let queue = crate::Selection::default();
+    let restored = Configuration::load(&path)?.restore(&before, &queue)?;
+    assert_eq!(restored.skipped.len(), 3);
+    assert_eq!(restored.plan.len(), 1);
+    let id = restored.plan.settings[0].id;
+    assert_eq!(id.address.to_string(), mouse);
+    assert_eq!(id.adapter.to_string(), adapter);
+    let mut expected = before.device(id, ToLinux)?.settings.clone();
+    expected.values.insert(Setting::Alias, "Desk mouse".into());
+    session.sync(restored.plan)?;
+    assert_eq!(session.report.device(id, ToLinux)?.settings, expected);
+    session.undo()?;
+    assert_eq!(session.report, before);
+    // An unsupported null override must be rejected even when already unset.
+    doc["linux"][2]["settings"] = json!({"friendly-name": null});
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    assert!(Configuration::load(&path)?.restore(&before, &queue).is_err());
+    Ok(())
+}

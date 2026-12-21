@@ -1,8 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect id="tile" x="3" y="3" width="122" height="122" rx="34" fill="#111113" stroke="#fff" stroke-width="2"/>
-  <g transform="rotate(-45 64 64)" stroke-linejoin="round" stroke-linecap="round" stroke-width="9.6" stroke="#fff" fill="none">
-    <path d="M64 37H45a18 18 0 0 0 0 36H52M51 24l13 13-13 13"/>
-    <path d="M64 91H83a18 18 0 0 0 0-36H76M77 104 64 91l13-13"/>
-  </g>
-  <circle cx="64" cy="64" r="5.4" fill="#fff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="body" x2="0.27" y2="1">
+      <stop stop-color="#8085ff"/><stop offset=".48" stop-color="#4b51ef"/><stop offset="1" stop-color="#3137bc"/>
+    </linearGradient>
+    <linearGradient id="cap" x2=".15" y2="1">
+      <stop stop-color="#fff9bd"/><stop offset=".31" stop-color="#ffdf64"/><stop offset="1" stop-color="#ffbf39"/>
+    </linearGradient>
+  </defs>
+  <path fill="#222184" d="M6 42Q6 10 38 10H90Q122 10 122 42V91Q122 124 90 124H38Q6 124 6 91Z"/>
+  <rect x="6" y="4" width="116" height="112" rx="32" fill="url(#body)" stroke="#9eacff" stroke-width="2"/>
+  <path d="M29 36Q29 27 38 27H49V57L80 27H104L70 60L104 94H78L49 65V94H38Q29 94 29 85Z" fill="#20247f" transform="translate(0 5)"/>
+  <path d="M29 36Q29 27 38 27H49V57L80 27H104L70 60L104 94H78L49 65V94H38Q29 94 29 85Z" fill="url(#cap)" stroke="#ffffcf" stroke-linejoin="round" stroke-width="1.5"/>
+  <circle cx="90" cy="60" r="8.5" fill="#fff"/>
 </svg>

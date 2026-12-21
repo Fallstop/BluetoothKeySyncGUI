@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="174" viewBox="0 0 240 174">
+  <defs>
+    <linearGradient id="sole" x2="1" y2=".2">
+      <stop stop-color="#091555"/><stop offset=".45" stop-color="#1b2376"/><stop offset=".52" stop-color="#070d45"/><stop offset="1" stop-color="#293995"/>
+    </linearGradient>
+    <linearGradient id="wall" x1=".04" x2=".95" y1=".45" y2=".54">
+      <stop stop-color="#99caff"/><stop offset=".05" stop-color="#79aaff"/><stop offset=".45" stop-color="#6586f9"/>
+      <stop offset=".49" stop-color="#6284ef"/><stop offset=".53" stop-color="#4552cb"/><stop offset=".91" stop-color="#4d61d9"/><stop offset=".98" stop-color="#6e87f6"/><stop offset="1" stop-color="#cce5ff"/>
+    </linearGradient>
+    <linearGradient id="lip" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".7" stop-color="#c1dcff"/><stop offset="1" stop-color="#9cc2ff"/>
+    </linearGradient>
+    <linearGradient id="top" x1=".25" y1=".1" x2=".68" y2=".95">
+      <stop stop-color="#cbe8ff"/><stop offset=".47" stop-color="#f2fbff"/><stop offset="1" stop-color="#b1ccff"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="1" y2=".9">
+      <stop stop-color="#537dff"/><stop offset="1" stop-color="#263cdc"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sole)" stroke="#080e49" stroke-width="2" d="M10 86 15 74 222 70 230 86V99Q230 106 221 111L131 162Q120 168 109 162L19 111Q10 106 10 99Z"/>
+  <path fill="#657bff" d="M10 91Q10 98 20 104L109 154Q120 160 131 154L219 104Q230 98 230 91V95Q230 102 219 108L131 158Q120 164 109 158L20 108Q10 102 10 95Z"/>
+  <path fill="url(#wall)" stroke="#263481" stroke-width="1.8" d="M21 58 219 58 230 84Q234 94 221 102L133 152Q120 160 107 152L19 102Q6 94 10 84Z"/>
+  <path fill="url(#lip)" d="M21 57Q19 51 32 44L107 5Q120 -1 133 5L208 44Q220 50 219 58L221 64Q222 71 212 77L133 121Q120 129 107 121L28 77Q18 71 19 64Z"/>
+  <path fill="url(#top)" stroke="#fff" stroke-width="2.4" d="M29 47 107 6Q120 0 133 6L211 47Q228 56 210 66L133 108Q120 115 107 108L30 66Q12 56 29 47Z"/>
+  <path fill="none" stroke="#85abf7" stroke-width="1.5" opacity=".58" d="M30 61Q22 55 34 49L108 10Q120 5 132 10L206 49Q217 55 211 60"/>
+  <path fill="#fff" fill-opacity=".5" d="M28 60 108 103Q120 110 132 103L211 60 203 67 132 106Q120 113 108 106L37 67Z"/>
+  <g transform="matrix(.95 .51 -.95 .51 120 24)">
+    <path fill="#fff" transform="translate(2 2)" d="M0 0H28V28H0ZM32 0H60V28H32ZM0 32H28V60H0ZM32 32H60V60H32Z"/>
+    <path fill="url(#glass)" d="M0 0H28V28H0ZM32 0H60V28H32ZM0 32H28V60H0ZM32 32H60V60H32Z"/>
+  </g>
+  <path d="M25 86 49 100" stroke="#3651ba" stroke-width="5" stroke-linecap="round"/>
+  <path d="M25 85 41 94.5" stroke="#beffff" stroke-width="3" stroke-linecap="round"/>
+  <g fill="none" stroke="#202d9d" stroke-width="3.2" stroke-linecap="round">
+    <path d="M185 105 187 113M191 102 193 110M197 98 199 106M203 95 205 103M209 91 211 99"/>
+  </g>
+</svg>

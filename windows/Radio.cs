@@ -1,5 +1,5 @@
 // All radio changes go through Windows' normal device association workflow.
-// The desktop owns the pairing dialog, PIN and any consent prompts.
+// Windows provides the normal consent UI. Manual PIN entry is optional.
 using System;
 using System.Collections.Generic;
 using System.Windows.Forms;
@@ -13,6 +13,9 @@ namespace KeySync {
         private readonly Dictionary<string, DeviceInformation> found = new Dictionary<string, DeviceInformation>();
         private readonly List<DeviceWatcher> watchers = new List<DeviceWatcher>();
         private IAsyncOperation<DevicePairingResult> pending;
+        private DeviceInformationCustomPairing custom;
+        private TypedEventHandler<DeviceInformationCustomPairing, DevicePairingRequestedEventArgs> pinHandler;
+        private PinRequest pin;
         public event Action<Accessory> Changed;
         public event Action<string> Removed;
         public event Action ScanFailed;
@@ -79,7 +82,41 @@ namespace KeySync {
             }
         }
 
-        public void Pair(string id, Action<bool, string> done) {
+        private void RequestPin(string id, PinRequest request,
+                                DevicePairingRequestedEventArgs args, PinPrompt prompt) {
+            if (args.PairingKind != DevicePairingKinds.ProvidePin || args.DeviceInformation.Id != id) return;
+            var waiting = args.GetDeferral();
+            void Respond(string text) {
+                try {
+                    if (text != null) args.Accept(text);
+                } catch (Exception) { /* Windows canceled the request. */ }
+                finally {
+                    try { waiting.Complete(); } catch (Exception) { /* Expired. */ }
+                }
+            }
+            if (!request.Begin(Respond)) {
+                Respond(null);
+                return;
+            }
+            try {
+                view.BeginInvoke(new Action(() => {
+                    if (view.IsDisposed || pin != request) request.Dispose();
+                    else request.Show(prompt);
+                }));
+            } catch (InvalidOperationException) { request.Dispose(); }
+        }
+
+        private void EndPin() {
+            pin?.Dispose();
+            pin = null;
+            if (custom != null) {
+                try { custom.PairingRequested -= pinHandler; } catch (Exception) { /* Closed. */ }
+            }
+            custom = null;
+            pinHandler = null;
+        }
+
+        public void Pair(string id, PinPrompt requestPin, Action<bool, string> done) {
             if (pending != null) return;
             Stop();
             const string retry = "Pairing stopped. Check the device and search again.";
@@ -89,10 +126,20 @@ namespace KeySync {
                     done(false, "This device is no longer available. Search again.");
                     return;
                 }
-                pending = d.Pairing.PairAsync();
+                if (requestPin == null) {
+                    pending = d.Pairing.PairAsync();
+                } else {
+                    custom = d.Pairing.Custom;
+                    var request = new PinRequest();
+                    pin = request;
+                    pinHandler = (s, e) => RequestPin(id, request, e, requestPin);
+                    custom.PairingRequested += pinHandler;
+                    pending = custom.PairAsync(DevicePairingKinds.ProvidePin);
+                }
                 pending.Completed = (op, status) => Post(() => {
                     if (pending == null) return;
                     pending = null;
+                    EndPin();
                     if (status != AsyncStatus.Completed) { done(false, retry); return; }
                     try {
                         var result = op.GetResults().Status;
@@ -111,19 +158,22 @@ namespace KeySync {
                                 done(false, "Windows denied access. Open Bluetooth settings to pair.");
                                 break;
                             default:
-                                done(false, "Windows reported " + result + ". Try again or open Bluetooth settings.");
+                                done(false, requestPin == null ? "Windows reported " + result + ". Try again." :
+                                    "Check the PIN or try system pairing.");
                                 break;
                         }
                     } catch (Exception) { done(false, retry); }
                 });
             } catch (Exception) {
                 pending = null;
+                EndPin();
                 done(false, "Open Bluetooth settings to finish pairing this device.");
             }
         }
 
         public void Dispose() {
             Stop();
+            EndPin();
             var job = pending;
             pending = null;
             if (job != null) try { job.Cancel(); } catch (Exception) { /* Already completed. */ }

@@ -8,10 +8,7 @@ use gpui::{
     TextRun, UTF16Selection, Window, canvas, fill, point, prelude::*, px, size,
 };
 
-use super::{
-    controls::{Palette, row},
-    field::Field,
-};
+use super::{controls::row, field::Field, theme::Theme};
 
 pub(super) struct Changed;
 
@@ -19,6 +16,7 @@ pub(super) struct Input {
     buffer: Field,
     focus: FocusHandle,
     label: &'static str,
+    hint: &'static str,
     layout: Rc<RefCell<Option<(Pixels, ShapedLine)>>>,
     selecting: bool,
 }
@@ -33,9 +31,26 @@ impl Input {
             buffer,
             focus: cx.focus_handle().tab_stop(true),
             label,
+            hint: "Default",
             layout: Rc::default(),
             selecting: false,
         }
+    }
+
+    pub(super) fn search(cx: &mut Context<Self>) -> Self {
+        Self { hint: "Find by name, type or address", ..Self::new("Find a device", "", cx) }
+    }
+
+    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.position(0, false);
+        self.buffer.position(self.buffer.len(), true);
+        window.focus(&self.focus, cx);
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    pub(super) fn focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
     }
 
     pub(super) fn value(&self) -> &str {
@@ -213,7 +228,7 @@ impl EntityInputHandler for Input {
 
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::dark();
+        let p = Theme::palette(window, cx);
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
         let selection = self.buffer.selection();
@@ -222,7 +237,7 @@ impl Render for Input {
         let layout = self.layout.clone();
         let entity = cx.entity();
         let empty = self.value().is_empty();
-        let text = if empty && !focused { "Default" } else { self.value() }.to_string();
+        let text = if empty { self.hint } else { self.value() }.to_string();
         row()
             .id("preference-input")
             .track_focus(&focus)
@@ -235,8 +250,8 @@ impl Render for Input {
             .rounded(px(8.))
             .px(px(10.))
             .border_1()
-            .border_color(if focused { p.ink } else { p.line })
-            .bg(p.hover)
+            .border_color(if focused { p.accent } else { p.line })
+            .bg(p.tile)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 MouseButton::Left,

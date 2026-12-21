@@ -15,7 +15,7 @@ import hivex
 from gi.repository import GLib
 
 root = Path(sys.argv[1])
-for image in ('before', 'added', 'preferences', 'removed', 'recreated'):
+for image in ('before', 'added', 'preferences', 'corrected', 'removed', 'recreated'):
     hive = hivex.Hivex(str(root / image))
     def get(path):
         node = hive.root()
@@ -40,8 +40,17 @@ for image in ('before', 'added', 'preferences', 'removed', 'recreated'):
         return address in values
     assert bool(classic('c2b034170005')) == (image != 'before')
     assert bool(classic('c2b034170003')) == (image != 'removed')
-    assert bool(classic('c2b034170002')) == (image != 'removed')
-    assert ('c2b034170002' in subkeys) == (image != 'removed')
+    assert bool(classic('c2b034170002')) == (image not in ('removed', 'corrected'))
+    assert ('c2b034170002' in subkeys) == (image not in ('removed', 'corrected'))
+    assert bool(classic('c2b034170016')) == (image == 'corrected')
+    assert ('c2b034170016' in subkeys) == (image == 'corrected')
+    if image == 'corrected':
+        cache = get(prefix + '/Devices')
+        assert not hive.node_get_child(cache, 'c2b034170002')
+        dev = get(prefix + '/Devices/c2b034170016')
+        assert hive.value_dword(hive.node_get_value(dev, 'LEAddressType')) == 0
+        friendly = hive.value_value(hive.node_get_value(dev, 'FriendlyName'))
+        assert friendly[0] == 1 and friendly[1].decode('utf-16-le').rstrip('\x00') == 'Studio 🎧'
     if image != 'before':
         name = get(prefix + '/Devices/c2b034170005')
         assert hive.value_value(hive.node_get_value(name, 'Name'))[1] == b'Bose SoundLink\x00'
@@ -71,7 +80,10 @@ assert settings.get_integer('DeviceID', 'Source') == 2
 assert settings.get_integer('DeviceID', 'Vendor') == 0x1234
 for key, value in dict(MinInterval=12, MaxInterval=24, Latency=0, Timeout=200).items():
     assert settings.get_integer('ConnectionParameters', key) == value
-print('GLib verified device preferences and timing')
+settings.load_from_file(str(root / 'corrected.ini'), GLib.KeyFileFlags.NONE)
+assert settings.get_string('General', 'AddressType') == 'public'
+assert settings.get_string('General', 'Alias') == r'Studio \ café 🎧'
+print('GLib verified device preferences, timing and address type')
 
 for suffix, modes in [('02', ['BR/EDR', 'LE']), ('03', ['BR/EDR']), ('08', ['LE'])]:
     path = root / ('C2:B0:34:17:00:' + suffix) / 'info'

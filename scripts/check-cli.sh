@@ -20,7 +20,8 @@ from pathlib import Path
 import sys, json
 work = Path(sys.argv[1])
 fields = json.loads((work / 'fields').read_text())['settings']
-assert len(set(f['key'] for f in fields)) == len(fields) == 20
+assert len(set(f['key'] for f in fields)) == len(fields) == 22
+assert {'address', 'address-type'} <= {f['key'] for f in fields}
 assert all(f['input'] and f['description'] for f in fields)
 assert '--yes' in json.loads((work / 'error').read_text())['error']
 assert not (work / 'result').read_bytes()
@@ -86,6 +87,44 @@ for expected in 'Unknown device number' '→ Numbered' 'Review  ·  4 changes' '
     'Saved and verified.' 'Restore backup  ·  3 changes' 'Restored and verified.' '1 passed'; do
     grep -Fq "$expected" "$work/terminal" || { cat "$work/terminal"; exit 1; }
 done
+# Export both OS records and one filtered row, then restore the edits in
+# a fresh queue. Each undo must leave the original stores byte for byte.
+run_terminal <<'COMMANDS'
+set linux "MX Master 3S" "alias=Desk mouse"
+set windows WH-1000XM5 "friendly-name=Studio audio"
+export-config before.json
+apply
+apply
+export-config "Both systems.json"
+export-config Mouse.json --device "Desk mouse" --os linux
+undo --apply
+apply
+import-config "Both systems.json"
+review
+apply
+apply
+undo --apply
+apply
+quit
+COMMANDS
+for expected in '6 Windows · 6 Linux' '0 Windows · 1 Linux' 'Review  ·  2 changes' '→ Desk mouse' '→ Studio audio' '1 passed'; do
+    grep -Fq "$expected" "$work/terminal" || { cat "$work/terminal"; exit 1; }
+done
+[[ $(grep -Fc 'Restored and verified.' "$work/terminal") == 2 ]]
+python3 - "$work" <<'PY'
+from pathlib import Path
+import sys, json
+work = Path(sys.argv[1])
+before = json.loads((work / 'before.json').read_text())
+both = json.loads((work / 'Both systems.json').read_text())
+mouse = json.loads((work / 'Mouse.json').read_text())
+assert not mouse['windows'] and len(mouse['linux']) == 1
+assert mouse['linux'][0] in both['linux']
+assert mouse['linux'][0]['settings']['alias'] == 'Desk mouse'
+assert any(r['settings'].get('friendly-name') == 'Studio audio' for r in both['windows'])
+assert 'Desk mouse' not in str(before) and 'Studio audio' not in str(before)
+PY
+echo "Verified saved settings, filtered export and reviewed import on both systems."
 if [[ -f $companion ]]; then
     # Creating and editing a device counts as one restoration. Exported files
     # stay in place. The test process checks the entire report after undo.

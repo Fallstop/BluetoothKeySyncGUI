@@ -1,10 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=Bluetooth Key Sync
+Name=Keyway
+GenericName=Bluetooth Pairing Manager
 Comment=Keep Bluetooth devices paired across Linux and Windows
-Exec=bluetooth-key-sync
+Exec=bluetooth-key-sync %f
 Icon=nz.jmw.bluetooth-key-sync
 Terminal=false
 Categories=Utility;
-Keywords=Bluetooth;dual boot;pairing;sync;Windows;BlueZ;
+MimeType=application/x-keyway+json;
+Keywords=Bluetooth;Bluetooth Key Sync;dual boot;pairing;sync;Windows;BlueZ;
 StartupWMClass=nz.jmw.bluetooth-key-sync

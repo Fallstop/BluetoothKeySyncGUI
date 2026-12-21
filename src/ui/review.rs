@@ -1,13 +1,49 @@
 use crate::{Device, DeviceAction, Direction, Operation, SettingEdit};
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{Context, Div, prelude::*, px, rgb};
 
 use super::{
     Action, Dashboard, Icon, Page, Row,
-    controls::{column, heading, row, strong},
+    controls::{Tip, column, heading, row, spacer, strong},
     pages::count,
+    theme::{BLUE, GOLD, NAVY},
 };
 
 impl Dashboard {
+    // Keep the destination in the same position whether the operation is a
+    // sync, add, removal, live pairing, or a restoration from the backup.
+    pub(super) fn destination(&self, target: Direction, action: Option<Operation>) -> Div {
+        let linux = target == Direction::ToLinux;
+        let removal = action == Some(Operation::Remove);
+        let p = self.palette;
+        let (fill, ink) = if removal {
+            (p.danger.opacity(0.10), p.danger)
+        } else {
+            super::routing::target_colors(target)
+        };
+        let icon = match action {
+            Some(Operation::Remove) => Icon::Trash,
+            Some(Operation::Add) => Icon::Plus,
+            None if linux => Icon::Linux,
+            None => Icon::Windows,
+        };
+        let prefix = match action {
+            Some(Operation::Remove) => "Remove from ",
+            Some(Operation::Add) => "Add to ",
+            _ => "",
+        };
+        row()
+            .justify_center()
+            .flex_none()
+            .gap(px(6.))
+            .rounded(px(9.))
+            .h(px(31.))
+            .min_w(px(if self.compact { 94. } else { 106. }))
+            .px(px(11.))
+            .bg(fill)
+            .child(icon.draw(16., ink))
+            .child(strong(format!("{prefix}{}", target.target())).text_size(px(13.)).text_color(ink))
+    }
+
     // Keep the question and destination above the scrollable changes.
     pub(super) fn review_heading(&self, title: String, note: String, dense: bool) -> Div {
         column()
@@ -20,11 +56,10 @@ impl Dashboard {
                 28.
             }))
             .child(heading(title).when(self.compact, |el| el.text_size(px(20.)).line_height(px(26.))))
-            .child(self.subtle(note).mt(px(if dense { 4. } else { 7. })).mb(px(if dense {
-                12.
-            } else {
-                24.
-            })))
+            .when(!note.is_empty(), |el| {
+                el.child(self.subtle(note).mt(px(if dense { 4. } else { 7. })))
+            })
+            .pb(px(if dense { 12. } else { 22. }))
     }
 
     fn side(
@@ -42,15 +77,23 @@ impl Dashboard {
             .min_w(px(0.))
             .gap(px(if self.compact { 3. } else { 6. }))
             .p(px(if self.compact { 11. } else { 16. }))
-            .rounded(px(12.))
-            .bg(p.hover);
-        let mut header = row().gap(px(8.)).child(icon.draw(20., p.ink)).child(strong(label));
+            .rounded(px(15.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.tile);
+        let key = row()
+            .size(px(30.))
+            .rounded(px(8.))
+            .justify_center()
+            .bg(rgb(if windows { BLUE } else { GOLD }))
+            .child(icon.draw(18., if windows { gpui::white() } else { rgb(NAVY).into() }));
+        let mut header = row().gap(px(9.)).child(key).child(strong(label).text_size(px(16.)));
         let target = if windows { Direction::ToWindows } else { Direction::ToLinux };
         let pending = device.is_some_and(|d| self.queue.adding(d.id, target));
         if pending {
-            header = header.child(super::controls::spacer()).child(self.subtle("Queued"));
+            header = header.child(spacer()).child(self.subtle("Queued"));
         } else if removable && windows && device.is_some() && self.report.read_only.is_some() {
-            header = header.child(super::controls::spacer()).child(
+            header = header.child(spacer()).child(
                 self.hit("locked-windows", "Why is Windows read-only?", Action::Switch, cx)
                     .gap(px(5.))
                     .px(px(7.))
@@ -61,8 +104,11 @@ impl Dashboard {
         } else if removable && let Some(d) = device {
             let action = DeviceAction { id: d.id, target, operation: Operation::Remove };
             let staged = self.queue.actions.contains(&action);
+            if staged {
+                side = side.border_color(p.danger).bg(p.danger.opacity(0.06));
+            }
             let remove = self
-                .hit(
+                .button(
                     if windows { "remove-windows" } else { "remove-linux" },
                     if staged { format!("Keep on {label}") } else { action.label().to_owned() },
                     Action::Stage(action),
@@ -71,16 +117,24 @@ impl Dashboard {
                 .gap(px(5.))
                 .px(px(7.))
                 .h(px(29.))
-                .child(if staged { Icon::Undo } else { Icon::Trash }.draw(15., p.muted))
-                .when(!self.compact, |el| {
-                    el.child(self.subtle(if staged { "Keep" } else { "Remove" }))
-                });
-            header = header.child(super::controls::spacer()).child(remove);
+                .hover(move |s| s.bg(p.danger.opacity(0.12)))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| {
+                        Tip(if staged { format!("Keep on {label}") } else { action.label().to_owned() }
+                            .into())
+                    })
+                    .into()
+                })
+                .child(if staged { Icon::Undo } else { Icon::Trash }.draw(16., p.danger))
+                .when(staged, |el| el.child(self.subtle("Keep").text_color(p.danger)));
+            header = header.child(spacer()).child(remove);
         }
-        side = side.child(header.h(px(30.)).mb(px(3.)));
+        side = side.child(header.h(px(31.)).mb(px(if self.compact { 3. } else { 10. })));
         if let Some(device) = device {
             side = side
-                .child(div().child(device.label()).truncate())
+                .when(device.label() != self.entry(item).0.label(), |el| {
+                    el.child(strong(device.label()).truncate())
+                })
                 .child(self.data(device.id.address.to_string()))
                 .child(self.subtle(device.transport.label()));
             if !matches!(self.page, Page::Manual(_)) {
@@ -97,18 +151,18 @@ impl Dashboard {
                         Action::OpenSettings(item, target),
                         cx,
                     )
-                    .mt(px(4.))
-                    .h(px(32.))
+                    .mt(px(8.))
+                    .h(px(36.))
                     .px(px(7.))
                     .gap(px(7.))
-                    .bg(p.line)
-                    .hover(|el| el.bg(p.paper))
+                    .bg(p.hover)
+                    .hover(move |el| el.bg(p.tint))
                     .child(Icon::Adjust.draw(16., p.ink))
                     .child(
                         strong(if n > 0 { format!("Settings · {n}") } else { "Settings".into() })
                             .text_size(px(13.)),
                     )
-                    .child(super::controls::spacer())
+                    .child(spacer())
                     .child(Icon::More.draw(14., p.muted)),
                 );
             }
@@ -128,27 +182,38 @@ impl Dashboard {
             .map(|pair| &pair.linux)
             .or_else(|| self.report.editable(&self.queue, device.id, Direction::ToLinux).ok());
         let icon = Icon::for_device(device.icon.as_deref(), &device.name);
-        let name = heading(device.label()).truncate();
-        let adapter = self.data(format!("Adapter   {}", device.id.adapter));
-        let mut body = self.list("detail");
-        body = if self.compact {
-            body.pt(px(7.)).child(
+        let mut body =
+            self.focus_list(self.list("detail").pt(px(if self.compact { 5. } else { 14. })), cx).child(
                 row()
                     .flex_none()
-                    .gap(px(13.))
-                    .child(icon.draw(31., p.ink))
-                    .child(column().min_w(px(0.)).flex_1().child(name).child(adapter)),
-            )
-        } else {
-            body.pt(px(24.))
-                .child(icon.draw(42., p.ink))
-                .child(name.mt(px(14.)))
-                .child(adapter.mt(px(5.)))
-        };
+                    .gap(px(15.))
+                    .child(self.art.hardware(icon, if self.compact { 43. } else { 61. }, p.accent))
+                    .child(
+                        column()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .gap(px(3.))
+                            .child(
+                                heading(device.label()).truncate().when(self.compact, |el| {
+                                    el.text_size(px(22.)).line_height(px(25.))
+                                }),
+                            )
+                            .child(self.data(format!("Adapter   {}", device.id.adapter))),
+                    )
+                    .when(!matches!(self.page, Page::Manual(_)), |el| {
+                        el.child(self.text_button(
+                            "Export",
+                            Some(Icon::Export),
+                            Action::Config(super::config::FileAction::Open(Some(item))),
+                            cx,
+                        ))
+                    }),
+            );
         let manual = matches!(self.page, Page::Manual(_));
         let adding =
             self.queue.actions.iter().any(|a| a.id == device.id && a.operation == Operation::Add);
-        let removable = !manual && !adding && !matches!(item, Row::Suggested(_));
+        let moving = self.address_pending(item);
+        let removable = !manual && !adding && !moving && !matches!(item, Row::Suggested(_));
         body = body.child(
             row()
                 .mt(px(if self.compact { 12. } else { 28. }))
@@ -167,10 +232,28 @@ impl Dashboard {
             .filter(|a| a.id == device.id && a.operation == Operation::Remove)
             .map(|a| a.target.target())
             .collect::<Vec<_>>();
-        if !removing.is_empty() {
-            body = body
-                .child(strong(format!("Queued for removal from {}", removing.join(" and "))))
-                .child(self.subtle("Choose Keep to cancel a removal.").mt(px(6.)));
+        if moving {
+            for edit in self.queue.settings.iter().filter(|e| {
+                crate::Setting::LOCATION.contains(&e.field)
+                    && (e.id == device.id
+                        || pair.is_some_and(|p| p.windows.id == e.id || p.linux.id == e.id))
+            }) {
+                body = body.child(
+                    row()
+                        .py(px(5.))
+                        .gap(px(12.))
+                        .child(self.destination(edit.target, None))
+                        .child(self.subtle(edit.field.label()))
+                        .child(Icon::Right.draw(14., p.muted))
+                        .child(strong(edit.field.display(edit.value.as_deref()))),
+                );
+            }
+            bottom = bottom.child(self.primary("Done", Icon::Check, Some(Action::Devices), cx));
+        } else if !removing.is_empty() {
+            body = body.child(
+                strong(format!("Queued for removal from {}", removing.join(" and ")))
+                    .text_color(p.danger),
+            );
             bottom = bottom.child(self.primary("Done", Icon::Check, Some(Action::Devices), cx));
         } else {
             match pair {
@@ -193,15 +276,17 @@ impl Dashboard {
                         let evidence = if pair.same_identity {
                             "Both records share a saved Bluetooth identity."
                         } else {
-                            "Only the names match. Check the device and channel before continuing."
+                            "Only the names match. Check the device and channel."
                         };
                         body = body
-                        .child(strong("Are these the same device?"))
-                        .child(self.subtle(evidence).mt(px(6.)))
-                        .child(
-                            self.subtle("This moves the Linux pairing to the Windows address. Only continue if Windows worked last.")
+                            .child(strong("Are these the same device?"))
+                            .child(self.subtle(evidence).mt(px(6.)))
+                            .child(
+                                self.subtle(
+                                    "Use the Windows address on Linux only if Windows worked last.",
+                                )
                                 .mb(px(14.)),
-                        );
+                            );
                         bottom = bottom.child(self.text_button(
                             "Different devices",
                             None,
@@ -219,10 +304,22 @@ impl Dashboard {
                         }
                     }
                     let target = self.target_of(link);
-                    body = body.child(strong(format!("Update on {}", target.target())));
-                    for change in &pair.changes {
-                        body = body.child(self.subtle(change.label()).mt(px(4.)));
-                    }
+                    let changes = pair
+                        .changes
+                        .iter()
+                        .map(|change| change.label())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ");
+                    body = body.child(
+                        row().gap(px(12.)).flex_none().child(Icon::Right.draw(20., p.accent)).child(
+                            column()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(strong(format!("Update {}", target.target())))
+                                .child(self.subtle(changes).mt(px(2.))),
+                        ),
+                    );
+
                     if !link.moves_address() && self.report.read_only.is_none() {
                         let label = if target == Direction::ToLinux {
                             "Keep Linux instead"
@@ -243,7 +340,7 @@ impl Dashboard {
                         cx,
                     ));
                 }
-                Some(_) => body = body.child(strong("Shared pairing values match.")),
+                Some(_) => body = body.child(strong("In sync")),
                 None if manual => (body, bottom) = self.setup_missing(item, body, bottom, cx),
                 None => {
                     let target = if matches!(item, Row::Windows(_)) {
@@ -257,32 +354,17 @@ impl Dashboard {
                         device.problem.as_ref().or(device.import_issue.as_ref()).or_else(|| {
                             self.report.read_only.as_ref().filter(|_| target == Direction::ToWindows)
                         });
-                    let explanation = match target {
-                        Direction::ToLinux => {
-                            "Use the Windows pairing on this adapter. Linux may ask you to trust the device when you reconnect."
-                        }
-                        Direction::ToWindows => {
-                            "Save the Linux pairing to Windows. Restart into Windows to check the connection."
-                        }
-                    };
                     if staged {
-                        body = body.child(strong(format!("Queued for {}", target.target()))).child(
-                            self.subtle("You can edit the new pairing in Settings before applying.")
-                                .mt(px(6.)),
-                        );
+                        body = body.child(strong(format!("Queued for {}", target.target())));
                     } else {
-                        body = body.child(strong(action.label())).child(
-                            self.subtle(issue.map_or(explanation, String::as_str).to_string())
-                                .mt(px(6.)),
-                        );
-                    }
-                    if issue.is_none() && target == Direction::ToWindows {
-                        body = body.child(
-                            self.subtle(
-                                "Windows may still need to set up this device and its drivers.",
-                            )
-                            .mt(px(4.)),
-                        );
+                        let explanation = match target {
+                            Direction::ToLinux => {
+                                "Linux may ask you to trust this device on reconnect."
+                            }
+                            Direction::ToWindows => "Restart in Windows to finish driver setup.",
+                        };
+                        body = body
+                            .child(self.subtle(issue.map_or(explanation, String::as_str).to_string()));
                     }
                     if staged {
                         bottom =
@@ -313,10 +395,7 @@ impl Dashboard {
             }
         }
         if pair.is_some_and(|p| p.partial) {
-            body = body.child(
-                self.subtle("Only the pairing types present on both systems can be compared.")
-                    .mt(px(10.)),
-            );
+            body = body.child(self.subtle("Only shared pairing types can sync.").mt(px(10.)));
         }
         column().flex_1().min_h(px(0.)).child(body).child(bottom)
     }
@@ -328,10 +407,14 @@ impl Dashboard {
         action: Action,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        self.hit((key, index), "Remove from queue", action, cx)
+        self.button((key, index), "Remove from queue", action, cx)
             .size(px(30.))
             .flex_none()
             .justify_center()
+            .hover({
+                let danger = self.palette.danger;
+                move |s| s.bg(danger.opacity(0.12))
+            })
             .child(Icon::Close.draw(15., self.palette.muted))
     }
 
@@ -393,11 +476,15 @@ impl Dashboard {
         row()
             .flex_none()
             .gap(px(14.))
-            .py(px(if self.compact || self.queued() >= 6 { 8. } else { 13. }))
+            .py(px(if self.compact || self.queued() >= 6 { 6. } else { 13. }))
             .px(px(7.))
             .border_t_1()
             .border_color(p.line)
-            .child(Icon::Adjust.draw(22., p.ink))
+            .child(self.art.hardware(
+                Icon::for_device(device.icon.as_deref(), &device.name),
+                if self.compact { 31. } else { 40. },
+                p.accent,
+            ))
             .child(
                 column()
                     .flex_1()
@@ -418,7 +505,7 @@ impl Dashboard {
                     })
                     .child(self.changed_values(old, new)),
             )
-            .child(self.subtle(edit.target.target()).flex_none())
+            .child(self.destination(edit.target, None))
             .when_some(index, |el, i| {
                 el.child(self.unqueue("drop-setting", i, Action::UnqueueSetting(i), cx))
             })
@@ -435,37 +522,24 @@ impl Dashboard {
         let managing = self.managing();
         let total = self.queued();
         let remove = plan.actions.iter().any(|a| a.operation == Operation::Remove);
-        let (where_to, mut note) = if mixed {
-            ("both systems", "Each arrow points to the system that will change.".to_owned())
+        let where_to = if mixed { "both systems" } else { target };
+        let note = if plan.settings.iter().any(|e| crate::Setting::LOCATION.contains(&e.field)) {
+            "Only the saved address changes. A mismatch can prevent reconnection.".to_owned()
+        } else if remove
+            && plan
+                .actions
+                .iter()
+                .any(|a| a.operation == Operation::Remove && a.target == Direction::ToWindows)
+        {
+            "Windows may still show the device name after removal.".into()
+        } else if !mixed && !managing && self.extras.len() == 0 {
+            format!("Keep the {source} pairing.")
         } else {
-            (target, format!("Keep the pairings that last worked on {source}."))
+            String::new()
         };
         let title = if self.extras.len() > 0 {
-            note = if plan.is_empty() {
-                "Check each action before you continue."
-            } else {
-                "Pairing and file export run after the saved changes."
-            }
-            .into();
             format!("Apply {}?", count(total, "change"))
         } else if managing {
-            note = if remove {
-                if plan
-                    .actions
-                    .iter()
-                    .any(|a| a.operation == Operation::Remove && a.target == Direction::ToWindows)
-                {
-                    "Windows may still show the device name after removing its pairing.".into()
-                } else {
-                    "Linux will forget the selected pairings on this adapter.".into()
-                }
-            } else if !plan.settings.is_empty() {
-                "Check the new values and where each change will be saved.".into()
-            } else if !plan.links.is_empty() {
-                "Check where each pairing will be added or updated.".into()
-            } else {
-                "Keep each original pairing and add it to the other system.".into()
-            };
             if total == 1 {
                 if !plan.settings.is_empty() {
                     format!("Update this setting on {target}?")
@@ -482,7 +556,7 @@ impl Dashboard {
         };
         let dense = self.compact || total >= 6;
         let header = self.review_heading(title, note, dense);
-        let mut summary = self.list("review");
+        let mut summary = self.focus_list(self.list("review"), cx);
         let pairs = if plan.is_empty() { Ok(vec![]) } else { self.report.review(plan) };
         let allowed = match self.extras.validate(&self.report, plan) {
             Ok(()) => true,
@@ -493,7 +567,6 @@ impl Dashboard {
         };
         for (index, &action) in plan.actions.iter().enumerate() {
             let Ok(device) = self.report.action_device(action) else { continue };
-            let remove = action.operation == Operation::Remove;
             let mut detail = column()
                 .gap(px(2.))
                 .min_w(px(0.))
@@ -515,15 +588,13 @@ impl Dashboard {
                     .border_color(p.line)
                     .px(px(7.))
                     .py(px(if dense { 8. } else { 15. }))
-                    .child(Icon::for_device(device.icon.as_deref(), &device.name).draw(23., p.ink))
+                    .child(self.art.hardware(
+                        Icon::for_device(device.icon.as_deref(), &device.name),
+                        if dense { 34. } else { 42. },
+                        p.accent,
+                    ))
                     .child(detail)
-                    .child(
-                        row()
-                            .flex_none()
-                            .gap(px(7.))
-                            .child(if remove { Icon::Trash } else { Icon::Plus }.draw(17., p.ink))
-                            .child(strong(action.label()).text_size(px(14.))),
-                    )
+                    .child(self.destination(action.target, Some(action.operation)))
                     .child(self.unqueue("drop-action", index, Action::Stage(action), cx)),
             );
         }
@@ -561,21 +632,16 @@ impl Dashboard {
                         .px(px(7.))
                         .py(px(if dense { 8. } else { 14. }))
                         .flex_none()
-                        .child(icon.draw(23., p.ink))
+                        .child(self.art.hardware(icon, if dense { 34. } else { 42. }, p.accent))
                         .child(detail)
                         .child({
-                            let to_linux = plan.target(pair.link()) == Direction::ToLinux;
-                            let (windows, linux) = if to_linux {
-                                (self.subtle("Windows"), strong("Linux"))
-                            } else {
-                                (strong("Windows"), self.subtle("Linux"))
-                            };
+                            let target = plan.target(pair.link());
                             row()
-                                .gap(px(8.))
+                                .gap(px(9.))
                                 .flex_none()
-                                .child(windows.w(px(72.)).text_right())
-                                .child(if to_linux { Icon::Right } else { Icon::Left }.draw(17., p.ink))
-                                .child(linux.w(px(45.)))
+                                .child(self.subtle(target.source()))
+                                .child(Icon::Right.draw(16., p.muted))
+                                .child(self.destination(target, None))
                         })
                         .child(self.unqueue("drop-sync", index, Action::Toggle(pair.link()), cx)),
                 );
@@ -607,7 +673,10 @@ impl Dashboard {
                                     req.address, req.source.adapter
                                 ))),
                         )
-                        .child(strong("Pair in Linux").text_size(px(14.)))
+                        .child(
+                            strong(if req.manual_pin { "Pair with PIN" } else { "Pair in Linux" })
+                                .text_size(px(14.)),
+                        )
                         .child(self.unqueue("drop-peer", index, Action::UnqueuePair(index), cx)),
                 );
         }
@@ -633,40 +702,40 @@ impl Dashboard {
         }
         let pairing = !self.extras.pairings.is_empty();
         let hint = if plan.is_empty() && pairing {
-            "Keep the device in pairing mode. Approve the Linux prompt. Undo cannot reverse live pairing."
+            "Keep the device in pairing mode. Live pairing cannot be undone."
         } else if plan.is_empty() {
-            "The companion contains no pairing data. Delete the file to remove it."
+            "The Windows app contains no pairing data."
         } else if mixed {
             "Windows must be fully shut down. Bluetooth will disconnect briefly."
         } else if destination == Direction::ToLinux {
-            "Bluetooth will disconnect briefly. Have a wired mouse or keyboard handy."
+            "Bluetooth will disconnect briefly. Keep a wired input device handy."
         } else {
-            "This edits the Windows registry. Continue only after a full Windows restart."
+            "Windows registry edit. Continue only after a full Windows restart."
         };
         let hint = if pairing && !plan.is_empty() {
-            format!("{hint} Keep the device in pairing mode and approve the Linux prompt.")
+            format!("{hint} Keep the device in pairing mode.")
         } else {
             hint.to_owned()
         };
         let safety = row()
             .flex_none()
             .gap(px(12.))
-            .p(px(16.))
-            .my(px(15.))
-            .bg(p.hover)
-            .rounded(px(12.))
-            .child(Icon::Shield.draw(22., p.ink))
+            .p(px(if dense { 9. } else { 15. }))
+            .my(px(if dense { 8. } else { 15. }))
+            .bg(if remove { p.danger.opacity(0.08) } else { p.tint })
+            .rounded(px(13.))
+            .child(Icon::Shield.draw(23., if remove { p.danger } else { p.accent }))
             .child(
                 column()
                     .flex_1()
                     .gap(px(3.))
-                    .child(strong(if plan.is_empty() {
-                        "These actions are separate from saved pairings."
-                    } else if self.extras.len() > 0 {
-                        "Undo covers saved records only."
-                    } else {
-                        "A private backup is saved first."
-                    }))
+                    .when(!plan.is_empty(), |el| {
+                        el.child(strong(if self.extras.len() > 0 {
+                            "Undo covers saved records only."
+                        } else {
+                            "Private backup before applying"
+                        }))
+                    })
                     .child(self.subtle(hint)),
             );
         let bottom = self

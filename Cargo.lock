@@ -626,10 +626,13 @@ name = "bluetooth-key-sync"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.13.13",
  "async-channel",
  "blake3",
+ "futures-lite",
  "gpui",
  "gpui_platform",
+ "image",
  "raw-window-handle",
  "regf-rs",
  "rpassword",
@@ -638,6 +641,7 @@ dependencies = [
  "serde_json",
  "shlex",
  "tempfile",
+ "x11rb",
  "zbus 5.19.0",
  "zeroize",
 ]

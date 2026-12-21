@@ -63,10 +63,13 @@ impl Bond {
             (false, false) => Transport::Unknown,
         };
         let mut settings = self.settings.clone();
-        if let Some(random) = self.random {
+        settings.values.insert(crate::Setting::DeviceAddress, id.address.to_string());
+        if self.le.is_some()
+            && let Some(random) = self.random
+        {
             settings
-                .facts
-                .push(("Address type".into(), if random { "Static random" } else { "Public" }.into()));
+                .values
+                .insert(crate::Setting::AddressType, if random { "static" } else { "public" }.into());
         }
         if let Some(le) = &self.le {
             settings.facts.push((

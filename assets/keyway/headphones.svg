@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="72" height="72" viewBox="0 0 72 72">
+  <g transform="rotate(-12 36 36)" stroke-linejoin="round">
+    <path d="M12 45V32A24 24 0 1 1 60 32V45" stroke="#292d65" stroke-width="11" fill="none"/>
+    <path d="M12 45V32A24 24 0 1 1 60 32V45" stroke="#6874fa" stroke-width="6.5" fill="none"/>
+    <path d="M12 23Q18 6 37 6" stroke="#bbcfff" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+    <g id="ear">
+      <rect x="6" y="34" width="16" height="24" rx="8" fill="#788bff" stroke="#282e65" stroke-width="2.5"/>
+      <rect x="15" y="29" width="14" height="34" rx="6" fill="#383c78" stroke="#1c214c" stroke-width="2"/>
+      <path d="M19 54V35" stroke="#666da6" stroke-width="3.5" stroke-linecap="round"/>
+      <path d="M10 39V47" stroke="#d6eaff" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <use xlink:href="#ear" transform="translate(72 0) scale(-1 1)"/>
+    <circle cx="62" cy="50" r="2.5" fill="#ffdc76"/>
+  </g>
+</svg>

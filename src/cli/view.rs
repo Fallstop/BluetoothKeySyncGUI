@@ -291,7 +291,7 @@ pub(super) fn lines(batch: &Batch, report: &Report) -> Result<Vec<Line>> {
     for pair in &batch.extras.pairings {
         let device = report.device(pair.source, ToWindows)?;
         rows.push(line(
-            "pair",
+            if pair.manual_pin { "pair-pin" } else { "pair" },
             ToLinux,
             pair.source,
             device.label(),

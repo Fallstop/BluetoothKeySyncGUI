@@ -20,7 +20,7 @@ namespace KeySync {
         public static void Run() {
             const int KeyRead = 0x20019, ProcessAppKey = 1;
             const string Parameters = @"ControlSet003\Services\BTHPORT\Parameters";
-            foreach (string image in new [] { "before", "added", "preferences", "removed", "recreated" }) {
+            foreach (string image in new [] { "before", "added", "preferences", "corrected", "removed", "recreated" }) {
                 string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixtures", image);
                 Check(File.Exists(path), image);
                 SafeRegistryHandle handle;
@@ -37,8 +37,19 @@ namespace KeySync {
                     Check(image == "before" ? classic == null :
                           classic is byte[] key && key.Length == 16, image);
                     if (image != "before") Check(name.GetValue("Name") is byte[], image);
-                    Check((radio.GetValue("C2B034170002") != null) == (image != "removed"), image);
-                    Check((le != null) == (image != "removed"), image);
+                    bool original = image != "removed" && image != "corrected";
+                    Check((radio.GetValue("C2B034170002") != null) == original, image);
+                    Check((le != null) == original, image);
+                    if (image == "corrected") {
+                        using (var peer = radio.OpenSubKey("C2B034170016"))
+                        using (var old = root.OpenSubKey(Parameters + @"\Devices\C2B034170002"))
+                        using (var cache = root.OpenSubKey(Parameters + @"\Devices\C2B034170016")) {
+                            Check(radio.GetValue("C2B034170016") != null, image);
+                            Check(peer != null && old == null && cache != null, image);
+                            Check(Equals(cache.GetValue("LEAddressType"), 0), image);
+                            Check(Equals(cache.GetValue("FriendlyName"), "Studio \U0001F3A7"), image);
+                        }
+                    }
                     if (image == "preferences") {
                         using (var device = root.OpenSubKey(Parameters + @"\Devices\C2B034170002")) {
                             Check(device != null, image);

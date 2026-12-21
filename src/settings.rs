@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{Device, Direction, Id, Operation, Report, Selection, Transport, clean_name};
+use crate::{Address, Device, Direction, Id, Operation, Report, Selection, Transport, clean_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -30,6 +30,9 @@ pub enum Setting {
     MaxInterval,
     Latency,
     Timeout,
+    #[serde(rename = "address")]
+    DeviceAddress,
+    AddressType,
 }
 
 pub type Values = BTreeMap<Setting, String>;
@@ -65,7 +68,7 @@ pub enum Control {
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Alias,
         Name,
         LeName,
@@ -86,7 +89,10 @@ impl Setting {
         MaxInterval,
         Latency,
         Timeout,
+        DeviceAddress,
+        AddressType,
     ];
+    pub const LOCATION: [Self; 2] = [DeviceAddress, AddressType];
     pub const TIMING: [Self; 4] = [MinInterval, MaxInterval, Latency, Timeout];
     pub const HARDWARE: [Self; 4] = [IdSource, Vendor, Product, Version];
 
@@ -112,6 +118,8 @@ impl Setting {
             MaxInterval => "max-interval",
             Latency => "latency",
             Timeout => "timeout",
+            DeviceAddress => "address",
+            AddressType => "address-type",
         }
     }
 
@@ -137,6 +145,8 @@ impl Setting {
             MaxInterval => "Maximum interval",
             Latency => "Peripheral latency",
             Timeout => "Supervision timeout",
+            DeviceAddress => "Device address",
+            AddressType => "LE address type",
         }
     }
 
@@ -161,12 +171,15 @@ impl Setting {
             MinInterval | MaxInterval => "6–3200 units of 1.25 milliseconds.",
             Latency => "0–499 connection events the device can skip.",
             Timeout => "10–3200 units of 10 milliseconds.",
+            DeviceAddress => "Saved address on this system. The accessory keeps its hardware address.",
+            AddressType => "Use the identity address, never a temporary private address.",
         }
     }
 
     pub fn control(self) -> Control {
         match self {
-            Alias | Name | LeName | FriendlyName | Icon => Control::Text,
+            Alias | Name | LeName | FriendlyName | Icon | DeviceAddress => Control::Text,
+            AddressType => Control::Choice(&[("public", "Public"), ("static", "Static random")]),
             Trusted | Blocked | Wake => Control::Switch,
             Bearer => Control::Choice(&[
                 ("last-used", "Last used"),
@@ -201,14 +214,24 @@ impl Setting {
             MinInterval | MaxInterval | Latency | Timeout => linux && le,
             Name => linux || classic || device.settings.values.contains_key(&Name),
             LeName => !linux && le,
-            FriendlyName => !linux && device.settings.values.contains_key(&FriendlyName),
+            FriendlyName => !linux,
             Class => classic || device.settings.values.contains_key(&Class),
             Appearance => le || device.settings.values.contains_key(&Appearance),
+            DeviceAddress => {
+                device.problem.is_none() && device.settings.values.contains_key(&DeviceAddress)
+            }
+            AddressType => le && DeviceAddress.supports(target, device),
         }
     }
 
     pub fn normalize(self, input: &str) -> Result<String> {
         let value = input.trim();
+        if self == DeviceAddress {
+            return value
+                .parse::<Address>()
+                .map(|a| a.to_string())
+                .map_err(|_| anyhow::anyhow!("Use a Bluetooth address like C2:B0:34:17:00:01."));
+        }
         match self.control() {
             Control::Text => {
                 ensure!(
@@ -289,6 +312,21 @@ impl Setting {
 }
 
 impl Settings {
+    /// The worker verifies transport address metadata separately from the
+    /// ordinary preference map, including for dual-mode Windows records.
+    pub(crate) fn edited_preferences(
+        &self,
+        edits: &[SettingEdit],
+        id: Id,
+        target: Direction,
+    ) -> Values {
+        let mut values = self.edited(edits, id, target);
+        for field in Setting::LOCATION {
+            values.remove(&field);
+        }
+        values
+    }
+
     pub fn edited(&self, edits: &[SettingEdit], id: Id, target: Direction) -> Values {
         let mut values = self.values.clone();
         for edit in edits.iter().filter(|e| e.id == id && e.target == target) {
@@ -303,6 +341,21 @@ impl Settings {
 }
 
 impl Selection {
+    pub(crate) fn destination(&self, id: Id, target: Direction) -> Result<Id> {
+        let Some(edit) =
+            self.settings.iter().find(|e| e.target == target && e.id == id && e.field == DeviceAddress)
+        else {
+            return Ok(id);
+        };
+        let address =
+            edit.value.as_deref().and_then(|v| v.parse().ok()).context("Enter a device address.")?;
+        Ok(Id { address, ..id })
+    }
+
+    pub(crate) fn moving(&self, id: Id) -> bool {
+        self.settings.iter().any(|e| e.id == id && Setting::LOCATION.contains(&e.field))
+    }
+
     pub fn len(&self) -> usize {
         self.actions.len() + self.links.len() + self.settings.len()
     }
@@ -325,6 +378,8 @@ impl Selection {
                 &Setting::HARDWARE
             } else if matches!(edit.field, Bearer | LastBearer) {
                 &[Bearer, LastBearer]
+            } else if Setting::LOCATION.contains(&edit.field) {
+                &Setting::LOCATION
             } else {
                 return 1;
             };
@@ -342,6 +397,7 @@ impl Selection {
         value: Option<&str>,
     ) -> Result<()> {
         ensure!(field.supports(target, device), "{} is unavailable on this device.", field.label());
+        ensure!(!Setting::LOCATION.contains(&field) || value.is_some(), "Addresses cannot be reset.");
         let value = value.map(|text| field.normalize(text)).transpose()?;
         self.settings
             .retain(|edit| edit.target != target || edit.id != device.id || edit.field != field);
@@ -353,14 +409,19 @@ impl Selection {
 }
 
 impl Report {
+    /// Each saved record appears once. Suggestions are views of two single
+    /// records, never additional copies of either pairing.
+    pub(crate) fn devices(&self, side: Direction) -> impl Iterator<Item = &Device> {
+        let single = if side == Direction::ToWindows { &self.windows_only } else { &self.linux_only };
+        single.iter().chain(
+            self.pairs.iter().map(move |pair| {
+                if side == Direction::ToWindows { &pair.windows } else { &pair.linux }
+            }),
+        )
+    }
+
     pub fn device(&self, id: Id, target: Direction) -> Result<&Device> {
-        let side = if target == Direction::ToWindows { &self.windows_only } else { &self.linux_only };
-        side.iter()
-            .chain(
-                self.pairs.iter().map(|pair| {
-                    if target == Direction::ToWindows { &pair.windows } else { &pair.linux }
-                }),
-            )
+        self.devices(target)
             .find(|device| device.id == id)
             .context("No saved pairing on that system. Compare again.")
     }
@@ -388,6 +449,14 @@ impl Report {
             }
             ensure!(seen.insert((id, target, field)), "Duplicate setting in the queue.");
             ensure!(field.supports(target, device), "{} is unavailable on this device.", field.label());
+            if Setting::LOCATION.contains(&field) {
+                ensure!(value.is_some(), "Addresses cannot be reset.");
+                ensure!(
+                    !plan.actions.iter().any(|a| a.id == id)
+                        && !plan.links.iter().any(|link| link.linux == id || link.windows == id),
+                    "Remove this device’s sync, addition or removal before editing its address."
+                );
+            }
             ensure!(
                 !plan
                     .actions
@@ -402,10 +471,38 @@ impl Report {
             }
             groups.insert((id, target));
         }
+        let mut destinations = BTreeSet::new();
+        let mut windows_cache = BTreeSet::new();
         for (id, target) in groups {
             let device = self.editable(plan, id, target)?;
             let values = device.settings.edited(&plan.settings, id, target);
             let touched = |field| seen.contains(&(id, target, field));
+            if touched(DeviceAddress) || touched(AddressType) {
+                let to = plan.destination(id, target)?;
+                let windows = target == Direction::ToWindows;
+                ensure!(to.address != to.adapter, "The adapter and device addresses must differ.");
+                if values.get(&AddressType).is_some_and(|v| v == "static") {
+                    ensure!(
+                        to.address.is_static() && to.address.number() != 0xc00000000000,
+                        "Use a static random address starting with C, D, E or F."
+                    );
+                }
+                let occupied =
+                    |other: Id| other.address == to.address && (windows || other.adapter == to.adapter);
+                ensure!(
+                    !self.devices(target).any(|d| d.id != id && occupied(d.id))
+                        && !plan.actions.iter().any(|a| a.target == target
+                            && a.operation == Operation::Add
+                            && occupied(a.id))
+                        && !plan.links.iter().any(|l| l.moves_address()
+                            && plan.target(*l) == target
+                            && occupied(l.windows))
+                        && destinations.insert((target, to))
+                        && (!windows || windows_cache.insert(to.address)),
+                    "{} already uses this address.",
+                    target.target()
+                );
+            }
             if touched(LastBearer) && values.contains_key(&LastBearer) {
                 ensure!(
                     values.get(&Bearer).is_some_and(|v| v == "last-used"),

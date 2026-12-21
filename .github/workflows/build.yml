@@ -1,4 +1,4 @@
-name: Bluetooth Key Sync
+name: Keyway
 
 on:
   push:
@@ -44,6 +44,7 @@ jobs:
             target/fixtures/before
             target/fixtures/added
             target/fixtures/preferences
+            target/fixtures/corrected
             target/fixtures/removed
             target/fixtures/recreated
           if-no-files-found: error
@@ -87,7 +88,7 @@ jobs:
             git curl ca-certificates xz-utils zstd build-essential pkg-config \
             libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
             libxkbcommon-x11-dev libvulkan1 \
-            libarchive-tools desktop-file-utils appstream shellcheck dbus-daemon \
+            libarchive-tools desktop-file-utils shared-mime-info libglib2.0-bin appstream shellcheck dbus-daemon \
             python3-hivex python3-gi gir1.2-glib-2.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

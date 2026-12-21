@@ -18,7 +18,7 @@ impl Windows {
         format!(r"ControlSet{:03}\Services\{service}\Parameters", self.control_set)
     }
 
-    fn controller_path(&self, id: Id, service: &str) -> String {
+    pub(super) fn controller_path(&self, id: Id, service: &str) -> String {
         format!(r"{}\Keys\{}", self.parameters(service), id.adapter.compact())
     }
 

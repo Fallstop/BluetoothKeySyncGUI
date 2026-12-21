@@ -50,6 +50,28 @@ pub(in crate::engine) struct Editor<'a> {
     free: BTreeMap<u32, usize>,
 }
 
+enum ChildChange<'a> {
+    Add,
+    Remove,
+    Rename(&'a str),
+}
+
+// Both address labels have exactly twelve ASCII characters. Retain the
+// existing cell, encoding, descriptor, descendants and value payloads.
+fn replace_label(bytes: &mut [u8], name: &str) -> Result<()> {
+    ensure!(name.len() == 12 && name.bytes().all(|c| c.is_ascii_hexdigit()), UNSUPPORTED);
+    match bytes.len() {
+        12 => bytes.copy_from_slice(name.as_bytes()),
+        24 => {
+            for (word, c) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(name.bytes()) {
+                *word = [c, 0];
+            }
+        }
+        _ => anyhow::bail!(UNSUPPORTED),
+    }
+    Ok(())
+}
+
 fn put(data: &mut [u8], pos: usize, value: u32) {
     data[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
 }
@@ -327,14 +349,42 @@ impl<'a> Editor<'a> {
         self.release(off)
     }
 
-    /// Only small, flat indices of address-named children are rewritten.
-    /// Preserve parent virtualization flags in the high half of MaxNameLen.
     pub(in crate::engine) fn child(&mut self, path: &str, name: &str, add: bool) -> Result<()> {
         ensure!(
             (name.len() == 12 && name.bytes().all(|b| b.is_ascii_hexdigit()))
                 || (name == "Devices" && add && path.ends_with(r"\BTHPORT\Parameters")),
             UNSUPPORTED
         );
+        self.change_child(path, name, if add { ChildChange::Add } else { ChildChange::Remove })
+    }
+
+    pub(in crate::engine) fn rename_address(
+        &mut self,
+        path: &str,
+        from: crate::Address,
+        to: crate::Address,
+        value: bool,
+    ) -> Result<()> {
+        let old = from.compact();
+        let new = to.compact();
+        if !value {
+            return self.change_child(path, &old, ChildChange::Rename(&new));
+        }
+        let hive = self.view();
+        let key = hive.open(path)?.context(UNSUPPORTED)?;
+        let values = key.values()?;
+        ensure!(!values.iter().any(|v| v.name.eq_ignore_ascii_case(&new)), EXISTS);
+        let i = values.iter().position(|v| v.name.eq_ignore_ascii_case(&old)).context(UNSUPPORTED)?;
+        let (_, offsets) = value_list(key)?;
+        self.key_mut(key.offset)?;
+        let cell = self.payload(offsets[i])?;
+        let len = word(cell, 2)? as usize;
+        replace_label(cell.get_mut(20..20 + len).context(CORRUPT)?, &new)
+    }
+
+    /// Only small, flat indices of address-named children are rewritten.
+    /// Preserve parent virtualization flags in the high half of MaxNameLen.
+    fn change_child(&mut self, path: &str, name: &str, change: ChildChange<'_>) -> Result<()> {
         let hive = self.view();
         let parent = hive.open(path)?.context(UNSUPPORTED)?;
         let off = parent.offset;
@@ -355,12 +405,22 @@ impl<'a> Editor<'a> {
             );
         }
         let label = name.to_ascii_uppercase();
-        if add {
-            ensure!(!index.contains_key(&label), EXISTS);
-            index.insert(label, self.new_key(off, name)?);
-        } else {
-            let victim = index.remove(&label).context(CORRUPT)?;
-            self.release_leaf(victim)?;
+        match change {
+            ChildChange::Add => {
+                ensure!(!index.contains_key(&label), EXISTS);
+                index.insert(label, self.new_key(off, name)?);
+            }
+            ChildChange::Remove => {
+                let victim = index.remove(&label).context(CORRUPT)?;
+                self.release_leaf(victim)?;
+            }
+            ChildChange::Rename(new) => {
+                let child = index.remove(&label).context(UNSUPPORTED)?;
+                ensure!(index.insert(new.to_ascii_uppercase(), child).is_none(), EXISTS);
+                let cell = self.key_mut(child)?;
+                let len = word(cell, 72)? as usize;
+                replace_label(cell.get_mut(76..76 + len).context(CORRUPT)?, new)?;
+            }
         }
         ensure!(index.len() <= 500, UNSUPPORTED);
         let mut bytes = Vec::new();

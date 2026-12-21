@@ -7,9 +7,9 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use std::{ffi::OsString, path::PathBuf};
 
-pub const HELP: &str = r#"Bluetooth Key Sync
+pub const HELP: &str = r#"Keyway
 
-  bluetooth-key-sync [PATH]             Open the desktop or select a Windows folder
+  bluetooth-key-sync [PATH]             Open the desktop, a Windows volume or settings file
   bluetooth-key-sync COMMAND [OPTIONS]
 
 Inspect
@@ -17,6 +17,8 @@ Inspect
   list                                  Compare devices on the two systems
   show DEVICE                           Inspect both records and editable settings
   settings                              List setting names and accepted values
+  export-config FILE.json               Save both systems’ settings
+    [--os linux|windows] [--device DEVICE]
   nearby DEVICE                         Scan for a Windows accessory in pairing mode
   --check [PATH]                        Check local support or count Windows pairings
 
@@ -40,7 +42,9 @@ Changes can be combined in any order
   --reset-linux DEVICE FIELD            Remove a saved override
   --reset-windows DEVICE FIELD          Remove a cached field
   --pair-linux DEVICE NEARBY_ADDRESS    Request live pairing after saved changes
+  --pair-linux-pin DEVICE ADDRESS       Prompt for a PIN if the device asks
   --save-windows FILE.exe               Save the Windows pairing app
+  --import-config FILE.json             Restore settings on matching records
 
 Options
   -d, --drive PATH                      Mounted folder, SYSTEM file or listed volume
@@ -68,6 +72,7 @@ pub(super) enum Command {
     List,
     Show,
     Settings,
+    ExportConfig,
     Nearby,
     Shell,
     Review,
@@ -82,14 +87,17 @@ pub(super) enum Change {
     Action(String, Direction, Operation),
     Match(String, String),
     Set(String, Direction, Setting, Option<String>),
-    Pair(String, Address),
+    Pair(String, Address, bool),
     Save(PathBuf),
+    Import(PathBuf),
 }
 #[derive(Default, Debug)]
 pub(super) struct Args {
     pub command: Command,
     pub drive: Option<PathBuf>,
     pub device: Option<String>,
+    pub export_file: Option<PathBuf>,
+    pub os: Option<Direction>,
     pub changes: Vec<Change>,
     pub read_only: bool,
     pub json: bool,
@@ -106,6 +114,7 @@ pub(super) fn is_command(s: &str) -> bool {
             | "list"
             | "show"
             | "settings"
+            | "export-config"
             | "nearby"
             | "shell"
             | "review"
@@ -141,6 +150,20 @@ impl Args {
                     options.read_only = true;
                     continue;
                 }
+                "--os" => {
+                    ensure!(options.os.is_none(), "Choose one system or omit --os for both.");
+                    options.os = Some(match text()?.as_str() {
+                        "windows" => ToWindows,
+                        "linux" => ToLinux,
+                        _ => bail!("Choose linux or windows."),
+                    });
+                    continue;
+                }
+                "--device" if command == Some(Command::ExportConfig) => {
+                    ensure!(options.device.is_none(), "Choose one device or omit --device for all.");
+                    options.device = Some(text()?);
+                    continue;
+                }
                 "--verbatim-password" => {
                     options.verbatim = true;
                     continue;
@@ -162,13 +185,15 @@ impl Args {
                 "--add-linux" | "--add-windows" => Change::Action(text()?, target, Add),
                 "--remove-linux" | "--remove-windows" => Change::Action(text()?, target, Remove),
                 "--match" => Change::Match(text()?, text()?),
-                "--pair-linux" => Change::Pair(
+                "--pair-linux" | "--pair-linux-pin" => Change::Pair(
                     text()?,
                     text()?
                         .parse()
                         .map_err(|()| anyhow::anyhow!("Provide the nearby Bluetooth address."))?,
+                    s == "--pair-linux-pin",
                 ),
                 "--save-windows" => Change::Save(next()?.into()),
+                "--import-config" => Change::Import(next()?.into()),
                 "--set-linux" | "--set-windows" | "--reset-linux" | "--reset-windows" => {
                     let selector = text()?;
                     let raw = text()?;
@@ -189,6 +214,7 @@ impl Args {
                         "list" => Command::List,
                         "show" => Command::Show,
                         "settings" => Command::Settings,
+                        "export-config" => Command::ExportConfig,
                         "nearby" => Command::Nearby,
                         "shell" => Command::Shell,
                         "review" => Command::Review,
@@ -196,6 +222,10 @@ impl Args {
                         "undo" => Command::Undo,
                         _ => bail!("Unknown command. Use --help for the command list."),
                     });
+                    continue;
+                }
+                _ if command == Some(Command::ExportConfig) && options.export_file.is_none() => {
+                    options.export_file = Some(arg.into());
                     continue;
                 }
                 _ if matches!(command, Some(Command::Show | Command::Nearby))
@@ -210,6 +240,14 @@ impl Args {
         }
         options.command = command.context("Choose a command. Use --help for examples.")?;
         use Command::*;
+        ensure!(
+            options.os.is_none() || options.command == ExportConfig,
+            "Use --os with export-config."
+        );
+        if options.command == ExportConfig {
+            ensure!(options.export_file.is_some(), "Choose a .json file for the export.");
+            options.read_only = true;
+        }
         ensure!(!options.restore || options.command == Undo, "Use --apply only with undo.");
         ensure!(
             !options.yes || options.command == Apply || options.restore,

@@ -2,8 +2,9 @@
 use crate::radio as bluez;
 mod export;
 
+use super::scroll::FocusList;
 use crate::{Address, Direction};
-use gpui::{Context, Div, Stateful, div, prelude::*, px};
+use gpui::{Context, Div, Role, Toggled, Window, div, prelude::*, px};
 
 use super::{
     Action, Dashboard, Icon, Page, Row,
@@ -12,21 +13,119 @@ use super::{
 use bluez::Event;
 pub(super) use bluez::Search;
 
+pub(super) struct Pin {
+    request: bluez::Prompt,
+    pub input: super::masked::Masked,
+    focus: bool,
+}
+
+impl Pin {
+    pub fn active(&self) -> bool {
+        self.request.active()
+    }
+    pub fn new(request: bluez::Prompt, cx: &Context<Dashboard>) -> Self {
+        Self { request, input: super::masked::Masked::new(cx), focus: true }
+    }
+}
+
 impl Dashboard {
-    pub(super) fn setup_missing(
+    pub(super) fn pin_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(pin) = &mut self.pin else { return column() };
+        if std::mem::take(&mut pin.focus) {
+            window.focus(&pin.input.focus, cx);
+        }
+        let focused = pin.input.focus.is_focused(window);
+        let ready = pin.request.accepts(pin.input.field.text()) && pin.input.field.marked.is_none();
+        let title = if pin.request.numeric { "Enter passkey" } else { "Enter pairing PIN" };
+        let name = pin.request.name.clone();
+        let peer = pin.request.peer.to_string();
+        let hint = pin.request.hint();
+        let p = self.palette;
+        column()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                column()
+                    .flex_1()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .gap(px(12.))
+                            .child(self.art.hardware(Icon::for_device(None, &name), 42., p.accent))
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .when(!name.is_empty(), |el| el.child(strong(name).truncate()))
+                                    .child(self.data(peer)),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(px(12.))
+                            .mt(px(10.))
+                            .child(heading(title))
+                            .child(spacer())
+                            .child(self.subtle(hint)),
+                    )
+                    .child(
+                        row()
+                            .h(px(52.))
+                            .px(px(15.))
+                            .border_1()
+                            .bg(p.tile)
+                            .border_color(if focused { p.accent } else { p.line })
+                            .rounded(px(12.))
+                            .gap(px(12.))
+                            .child(Icon::Lock.draw(18., p.muted))
+                            .child(self.secret_input(title, window, cx)),
+                    ),
+            )
+            .child(
+                self.bottom()
+                    .child(self.text_button("Cancel", Some(Icon::Close), Action::Back, cx))
+                    .child(self.primary(
+                        "Pair",
+                        Icon::Bluetooth,
+                        ready.then_some(Action::SubmitPin),
+                        cx,
+                    )),
+            )
+    }
+
+    pub(super) fn answer_pin(&mut self, submit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if submit
+            && self.pin.as_ref().is_none_or(|pin| {
+                pin.input.field.marked.is_some() || !pin.request.accepts(pin.input.field.text())
+            })
+        {
+            return;
+        }
+        if let Some(pin) = self.pin.take()
+            && submit
+        {
+            pin.request.respond(pin.input.field.into_pin());
+        }
+        self.info = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn setup_missing<'a>(
         &self,
         item: Row,
-        body: Stateful<Div>,
+        body: FocusList<'a>,
         bottom: Div,
         cx: &Context<Self>,
-    ) -> (Stateful<Div>, Div) {
+    ) -> (FocusList<'a>, Div) {
         let (title, steps, label, action, direction) = match item {
             Row::Windows(n) => (
                 "Add to Linux",
                 [
-                    "Put the accessory in pairing mode on the same channel.",
-                    "Queue the nearby device, then review and apply.",
-                    "Approve the Linux prompt. Then sync the new pairing back to Windows.",
+                    "Use the same channel and start pairing mode.",
+                    "Select the device, review and apply.",
+                    "Approve pairing, then sync from Linux to Windows.",
                 ],
                 "Find devices",
                 Action::Search(n),
@@ -35,9 +134,9 @@ impl Dashboard {
             Row::Linux(_) => (
                 "Add to Windows",
                 [
-                    "Choose a shared folder for the app, then review and apply.",
-                    "Boot Windows, run the app and pair on the same channel.",
-                    "Restart into Linux. Keep Windows for this device and sync to Linux.",
+                    "Save the app to a shared folder.",
+                    "Run it in Windows and pair on the same channel.",
+                    "Restart in Linux and sync from Windows.",
                 ],
                 if export::bundled() { "Save Windows app" } else { "Get Windows app" },
                 Action::SaveApp,
@@ -52,16 +151,28 @@ impl Dashboard {
                     .items_start()
                     .gap(px(12.))
                     .py(px(5.))
-                    .child(self.data((i + 1).to_string()))
+                    .child(
+                        row()
+                            .size(px(21.))
+                            .flex_none()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(self.palette.tint)
+                            .child(
+                                strong((i + 1).to_string())
+                                    .text_size(px(12.))
+                                    .text_color(self.palette.accent),
+                            ),
+                    )
                     .child(div().flex_1().text_size(px(14.)).child(*step)),
             );
         }
         let note = if direction == Direction::ToLinux {
-            "The Windows app contains no pairing data. You can also pair in Windows Settings."
+            "The Windows app contains no pairing data."
         } else if self.report.read_only.is_some() {
-            "Windows is read-only. Reopen it writable after pairing to finish the sync."
+            "Enable Windows changes after pairing to finish the sync."
         } else {
-            "Pairing can replace the previous bond. Undo covers the later sync only."
+            "Pairing can replace the old bond. Undo covers only the sync."
         };
         let body = body.child(self.subtle(note).mt(px(12.)).mb(px(16.)));
         (body, bottom.child(self.primary(label, Icon::Right, Some(action), cx)))
@@ -93,7 +204,7 @@ impl Dashboard {
                                 search.items = items;
                             }
                         }
-                        Event::Paired => return false,
+                        Event::Paired | Event::Pin(_) => return false,
                         Event::Ended(message) => {
                             this.pending = None;
                             this.navigate(Page::Detail(Row::Windows(n)));
@@ -127,6 +238,7 @@ impl Dashboard {
             source,
             address: peer.address,
             name: Some(peer.name.clone()),
+            manual_pin: self.manual_pin,
         });
         if let Err(e) = next.validate(&self.report, &self.queue) {
             return self.notice(e);
@@ -139,7 +251,7 @@ impl Dashboard {
         let Some(search) = &self.search else { return column() };
         let device = &self.report.windows_only[n];
         let p = self.palette;
-        let mut list = self.list("nearby");
+        let mut list = self.focus_list(self.list("nearby"), cx);
         if search.items.is_empty() {
             list = list.child(
                 column()
@@ -163,14 +275,16 @@ impl Dashboard {
             };
             list = list.child(
                 self.hit(("peer", i), name.to_owned(), Action::ChoosePeer(peer.address), cx)
-                    .track_focus(&self.rows[i][0])
                     .flex_none()
                     .gap(px(16.))
                     .px(px(14.))
                     .py(px(10.))
                     .mb(px(3.))
-                    .border_color(if selected { p.ink } else { p.line })
-                    .child(Icon::for_device(None, name).draw(22., p.ink))
+                    .role(Role::RadioButton)
+                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                    .bg(if selected { p.tint } else { p.tile })
+                    .border_color(if selected { p.accent } else { p.line })
+                    .child(self.art.hardware(Icon::for_device(None, name), 39., p.accent))
                     .child(
                         column()
                             .min_w(px(0.))
@@ -179,7 +293,7 @@ impl Dashboard {
                             .child(self.data(peer.address.to_string())),
                     )
                     .child(self.subtle(evidence))
-                    .child(Icon::Check.draw(17., if selected { p.ink } else { p.paper })),
+                    .child(self.checkbox(i, selected)),
             );
         }
         column()
@@ -194,10 +308,23 @@ impl Dashboard {
                 .mt(px(6.)),
             )
             .child(
-                self.subtle("Select the same accessory and channel. A private address can change.")
+                self.subtle("Check the accessory and channel. Private addresses can change.")
                     .my(px(15.)),
             )
             .child(list)
+            .child(
+                self.hit("manual-pin", "Enter a pairing PIN in Keyway", Action::ManualPin, cx)
+                    .role(Role::Switch)
+                    .aria_toggled(if self.manual_pin { Toggled::True } else { Toggled::False })
+                    .flex_none()
+                    .h(px(48.))
+                    .gap(px(10.))
+                    .px(px(6.))
+                    .child(Icon::Lock.draw(16., p.muted))
+                    .child(strong("Enter PIN in Keyway").text_size(px(14.)))
+                    .child(spacer())
+                    .child(self.toggle("manual-pin-switch", self.manual_pin)),
+            )
             .child(
                 self.bottom()
                     .child(self.text_button("Cancel", Some(Icon::Back), Action::Back, cx))

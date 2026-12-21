@@ -1,33 +1,13 @@
 use gpui::{
-    Context, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, div, prelude::*, px, rgb,
-    transparent_black,
+    BoxShadow, Context, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, div,
+    prelude::*, px, rgb, transparent_black,
 };
 use std::time::Duration;
 
-use super::{Action, Dashboard, Icon, Page, chrome};
-
-#[derive(Clone, Copy)]
-pub(super) struct Palette {
-    pub paper: Hsla,
-    pub ink: Hsla,
-    pub muted: Hsla,
-    pub line: Hsla,
-    pub hover: Hsla,
-    pub active: Hsla,
-}
-
-impl Palette {
-    pub fn dark() -> Self {
-        Self {
-            paper: rgb(0x121213).into(),
-            ink: rgb(0xfafafa).into(),
-            muted: rgb(0xababae).into(),
-            line: rgb(0x343436).into(),
-            hover: rgb(0x242425).into(),
-            active: rgb(0xdadadc).into(),
-        }
-    }
-}
+use super::{
+    Action, Dashboard, Icon,
+    theme::{DISPLAY, NAVY, gradient},
+};
 
 pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -46,7 +26,47 @@ pub(super) fn strong(text: impl Into<SharedString>) -> Div {
 }
 
 pub(super) fn heading(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(25.)).line_height(px(32.)).font_weight(FontWeight::BOLD).child(text.into())
+    div()
+        .font_family(DISPLAY)
+        .text_size(px(28.))
+        .line_height(px(35.))
+        .font_weight(FontWeight::BOLD)
+        .child(text.into())
+}
+
+pub(super) fn legend(text: impl Into<SharedString>, ink: Hsla) -> Div {
+    div()
+        .font_family("monospace")
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .text_color(ink)
+        .child(text.into())
+}
+
+pub(super) struct Tip(pub SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.bubble()
+    }
+}
+
+impl Tip {
+    pub(super) fn bubble(&self) -> Div {
+        div()
+            .max_w(px(300.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .bg(rgb(NAVY))
+            .text_color(gpui::white())
+            .border_1()
+            .border_color(rgb(0x4c5177))
+            .font_family("DM Sans")
+            .text_size(px(13.))
+            .child(self.0.clone())
+    }
 }
 
 impl Dashboard {
@@ -69,6 +89,7 @@ impl Dashboard {
         action: Action,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let p = self.palette;
         row()
             .id(id)
             .role(Role::Button)
@@ -78,6 +99,7 @@ impl Dashboard {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
+            .focus_visible(move |s| s.border_color(p.accent))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 // The next screen may have a destructive action under the cursor.
@@ -99,10 +121,7 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        self.button(id, name, action, cx)
-            .hover(move |s| s.bg(p.hover))
-            .active(move |s| s.bg(p.line))
-            .focus_visible(move |s| s.border_color(p.ink))
+        self.button(id, name, action, cx).hover(move |s| s.bg(p.hover)).active(move |s| s.bg(p.line))
     }
 
     pub(super) fn tool(
@@ -112,10 +131,25 @@ impl Dashboard {
         action: Action,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.hit(label, label, action, cx)
-            .size(px(34.))
+        let blue =
+            self.layout.folded && matches!(action, Action::Undo | Action::Refresh | Action::Help);
+        let ink = if blue { gpui::white() } else { self.palette.muted };
+        let tooltip = match action {
+            Action::Help if !self.help => "Help and appearance  ·  F1",
+            Action::Refresh => "Refresh  ·  Ctrl+R",
+            Action::FindDevice => "Find a device  ·  Ctrl+F",
+            Action::CloseFind => "Close search  ·  Esc",
+            _ => label,
+        };
+        self.button(label, label, action, cx)
+            .size(px(if self.layout.folded { 30. } else { 34. }))
+            .flex_none()
             .justify_center()
-            .child(icon.draw(19., self.palette.ink))
+            .hover(move |s| s.bg(ink.opacity(0.13)))
+            .active(move |s| s.bg(ink.opacity(0.24)))
+            .focus_visible(move |s| s.border_color(ink))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tooltip.into())).into())
+            .child(icon.draw(18., ink))
     }
 
     pub(super) fn text_button(
@@ -139,8 +173,9 @@ impl Dashboard {
             .gap(px(7.))
             .flex_none()
             .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .when_some(icon, |el, icon| el.child(icon.draw(16., p.ink)))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.accent)
+            .when_some(icon, |el, icon| el.child(icon.draw(16., p.accent)))
             .child(label)
     }
 
@@ -153,80 +188,94 @@ impl Dashboard {
     ) -> Stateful<Div> {
         let p = self.palette;
         let label = text.into();
+        let ink = if action.is_some() { gpui::white() } else { p.muted };
         let button = match action {
             Some(action) => self
                 .button("primary", label.clone(), action, cx)
-                .bg(p.ink)
-                .hover(move |s| s.bg(p.active))
-                .active(move |s| s.bg(p.muted))
-                .focus_visible(move |s| s.border_color(p.paper).bg(p.active)),
-            None => row().id("primary").bg(p.muted.opacity(0.42)),
+                .bg(gradient(0x5863fa, 0x3e44d9))
+                .border_color(rgb(0x393ec6))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), rgb(0x929aff).into()).inset(),
+                    BoxShadow::new(px(0.), px(3.), rgb(0x252b98).into()),
+                    BoxShadow::new(px(0.), px(5.), gpui::black().opacity(0.17)).blur_radius(px(8.)),
+                ])
+                .hover(|s| s.bg(gradient(0x6977ff, 0x5156ee)))
+                .relative()
+                .active(|s| {
+                    s.top(px(2.)).shadow(vec![BoxShadow::new(px(0.), px(1.), rgb(0x262c97).into())])
+                })
+                .focus_visible(move |s| {
+                    s.border_color(gpui::white())
+                        .shadow(vec![BoxShadow::new(px(0.), px(0.), p.accent).spread_radius(px(2.))])
+                }),
+            None => row().id("primary").bg(p.hover).border_1().border_color(p.line),
         };
         button
-            .rounded(px(11.))
-            .px(px(20.))
-            .h(px(45.))
+            .rounded(px(12.))
+            .px(px(if self.compact { 14. } else { 19. }))
+            .h(px(if self.compact { 41. } else { 46. }))
             .flex_none()
-            .gap(px(15.))
+            .gap(px(14.))
             .justify_center()
             .text_size(px(15.))
-            .text_color(p.paper)
+            .text_color(ink)
             .child(strong(label))
-            .child(icon.draw(18., p.paper))
+            .child(icon.draw(18., ink))
     }
 
     pub(super) fn bottom(&self) -> Div {
         row()
             .flex_none()
-            .h(px(if self.compact { 70. } else { 80. }))
-            .gap(px(8.))
+            .h(px(if self.compact { 66. } else { 82. }))
+            .gap(px(6.))
             .border_t_1()
             .border_color(self.palette.line)
             .justify_between()
     }
 
-    pub(super) fn header(&self, window: &gpui::Window, cx: &Context<Self>) -> Stateful<Div> {
-        let p = self.palette;
-        let mut bar = row().h(px(if self.compact { 56. } else { 64. })).flex_none().gap(px(4.));
-        if self.help || !matches!(self.page, Page::Drives | Page::Devices) {
-            bar = bar.child(self.tool("Back", Icon::Back, Action::Back, cx));
-        } else {
-            bar = bar.child(
-                row()
-                    .size(px(32.))
-                    .rounded(px(9.))
-                    .bg(p.ink)
-                    .justify_center()
-                    .child(Icon::Sync.draw(32., p.paper)),
-            );
-        }
-        bar = bar.child(chrome::title(window));
-        if self.pending.is_some() {
-            return bar.id("header");
-        }
-        if !self.help && matches!(self.page, Page::Drives | Page::Devices) {
-            if self.report.undo.is_some() {
-                bar = bar.child(self.tool("Undo last sync", Icon::Undo, Action::Undo, cx));
+    pub(super) fn notification(&self, notice: &super::Notice, cx: &Context<Self>) -> Div {
+        let (message, icon, color) = match notice {
+            super::Notice::Discard(_) => {
+                let p = self.palette;
+                return row()
+                    .flex_none()
+                    .rounded(px(11.))
+                    .bg(p.warn.opacity(0.08))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .gap(px(7.))
+                    .child(Icon::Warning.draw(17., p.warn))
+                    .child(strong("Discard this draft?").text_size(px(14.)))
+                    .child(spacer())
+                    .child(self.text_button("Keep editing", None, Action::Dismiss, cx))
+                    .child(
+                        self.text_button("Discard", None, Action::DiscardDraft, cx)
+                            .text_color(p.danger),
+                    );
             }
-            bar = bar.child(self.tool("Refresh", Icon::Refresh, Action::Refresh, cx));
-        }
-        bar.when(!self.help, |bar| bar.child(self.tool("Help", Icon::Help, Action::Help, cx)))
-            .when(matches!(window.window_decorations(), gpui::Decorations::Client { .. }), |bar| {
-                bar.child(self.tool("Close window", Icon::Close, Action::CloseWindow, cx).ml(px(6.)))
-            })
-            .id("header")
-    }
-
-    pub(super) fn notification(&self, message: &str, cx: &Context<Self>) -> Div {
+            super::Notice::Warning(message) => (message, Icon::Warning, self.palette.warn),
+            super::Notice::Saved(message) => (message, Icon::CircleCheck, self.palette.ok),
+        };
         row()
-            .px(px(14.))
-            .py(px(8.))
-            .gap(px(12.))
+            .px(px(12.))
+            .py(px(6.))
+            .gap(px(10.))
             .flex_none()
-            .rounded(px(10.))
-            .bg(self.palette.hover)
-            .child(Icon::Warning.draw(18., self.palette.ink))
-            .child(div().flex_1().text_size(px(14.)).child(message.to_owned()))
+            .rounded(px(11.))
+            .bg(color.opacity(0.09))
+            .border_1()
+            .border_color(color.opacity(0.25))
+            .child(icon.draw(18., color))
+            .child(
+                div()
+                    .id("notice-text")
+                    .flex_1()
+                    .min_w(px(0.))
+                    .max_h(px(if self.compact { 63. } else { 105. }))
+                    .overflow_y_scroll()
+                    .text_size(px(14.))
+                    .child(message.to_owned()),
+            )
             .child(self.tool("Dismiss", Icon::Close, Action::Dismiss, cx))
     }
 }

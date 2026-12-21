@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
+  <defs>
+    <linearGradient id="shell" x2=".5" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#a8bfff"/></linearGradient>
+    <linearGradient id="panel" x2="0" y2="1"><stop stop-color="#748bf0"/><stop offset="1" stop-color="#3541a5"/></linearGradient>
+  </defs>
+  <rect x="7" y="48" width="58" height="17" rx="7" fill="#10123f" opacity=".15"/>
+  <path d="M5 46 13 16Q14 10 21 10H51Q58 10 59 16L67 46Z" fill="url(#shell)" stroke="#3541a5" stroke-width="2.2"/>
+  <path d="M11 40 17 17Q17 14 22 14H50" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  <rect x="5" y="41" width="62" height="20" rx="7" fill="url(#panel)" stroke="#2c3579" stroke-width="2"/>
+  <path d="M11 44H61" stroke="#9fb6ff" stroke-width="2" stroke-linecap="round"/>
+  <rect x="11" y="48" width="33" height="6" rx="3" fill="#232764"/>
+  <path d="M16 51H36" stroke="#a1baff" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="56" cy="51.3" r="3.2" fill="#7bffdd"/>
+  <path d="M27 20H35V26H26ZM37 20H45L46 26H37ZM26 28H35V35H25ZM37 28H46L47 35H37Z" fill="#4350d3"/>
+</svg>

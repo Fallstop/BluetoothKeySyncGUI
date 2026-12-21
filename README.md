@@ -2,7 +2,7 @@
   <img src="dist/logo.svg" width="80" height="80" alt="">
 </p>
 
-<h1 align="center">Bluetooth Key Sync</h1>
+<h1 align="center">Keyway</h1>
 
 <p align="center">Keep your Bluetooth devices paired when you switch between Windows and Linux.</p>
 
@@ -11,24 +11,29 @@
   <a href="docs/media/walkthrough.mp4">Watch the walkthrough</a> ·
   <a href="#add-a-missing-device">Add a device</a> ·
   <a href="#edit-device-settings">Device settings</a> ·
+  <a href="#export-and-import">Export and import</a> ·
   <a href="docs/cli.md">CLI</a> ·
   <a href="docs/compatibility.md">Compatibility</a>
 </p>
 
 <p align="center">
-  <a href="docs/media/walkthrough.mp4"><img src="docs/media/devices.png" width="690" alt="Bluetooth Key Sync in Linux. A circuit connects Windows and Linux. Each changed pairing has its own direction arrow. Other devices offer Check match, Add to Linux or Add to Windows."></a>
+  <a href="docs/media/walkthrough.mp4"><img src="docs/media/keyway.png" width="890" alt="Keyway’s hinged window with a gold Linux key and a blue Windows key. The mouse is queued for Linux, the headphones and keyboard for Windows."></a>
 </p>
 
 **Run it from Linux on a dual-boot PC.** Keep the pairing from the system where each device last worked. Your headphones can go one way and your keyboard the other in a single sync. If a device is paired on only one side, you can add it to the other from Linux. Queue additions, removals, confirmed matches and settings together, then review them once.
 
 <details>
-<summary>Play the walkthrough here</summary>
+<summary>See the keys in motion</summary>
 
-![Switching direction, confirming an address change, syncing both ways, adding missing devices, removing a pairing and undoing it](docs/media/walkthrough.gif)
+![Selecting three devices, switching direction, dragging the mouse back to Linux and folding the window](docs/media/walkthrough.gif)
 
-The screenshots and recordings show the app running with temporary test drives and example pairings.
+The [full walkthrough](docs/media/walkthrough.mp4) continues through review, sync, additions, removal and undo. The recordings use temporary test drives and example pairings.
 
 </details>
+
+**Try it with sample devices.** From a source checkout with the [build dependencies](ARCHITECTURE.md#building-on-linux) and Python 3, run `./scripts/try-keyway.sh`. Choose **Compare devices**, select all, click the round switch between the keycaps and drag the mouse onto Linux. Review, Apply and Undo work on temporary files. Closing the sample window discards the sample stores. JSON files you save remain on disk. This launcher only runs the test build.
+
+To try a [two-device import](docs/examples/Desk.keyway.json), run `./scripts/try-keyway.sh docs/examples/Desk.keyway.json`. Choose **Compare devices** and **Review**. The example names the Windows headphones “Studio audio” and the Linux mouse “Desk mouse”.
 
 ## Install
 
@@ -38,19 +43,19 @@ Look for **0.6.0 or newer** in [Releases](https://github.com/Fallstop/BluetoothK
 - **System package** — Open the matching `.deb`, `.rpm` or Arch/Manjaro `.pkg.tar.zst` in your package manager.
 - **From source** — Install the [build dependencies](ARCHITECTURE.md#building-on-linux). Run `cargo run --locked` to open the app or `cargo build --release --locked && ./scripts/install.sh` to install it.
 
-The Linux app is a single native [GPUI](https://github.com/zed-industries/gpui) executable. The x86-64 portable download is about **6 MiB**. There’s no background service to install. Release packages include a small Windows pairing app you can save separately when needed.
-
-Start as your normal user on Wayland or X11. The app opens at drive selection. Both the Linux app and the Windows companion use a dark interface.
+Start **Keyway** as your normal user on Wayland or X11. The Linux app is a single native [GPUI](https://github.com/zed-industries/gpui) executable with no background service to install. The command, package name and backup directory still use `bluetooth-key-sync`. Release packages include a small Windows pairing app you can save separately when needed.
 
 You’ll need BlueZ, `pkexec` and a desktop polkit agent. Opening an unmounted drive uses UDisks2 and NTFS support. Run `bluetooth-key-sync --check` to check local support.
 
 ## Sync your devices
 
 1. **Restart Windows and choose Linux** from the boot menu. Windows Fast Startup can leave the drive hibernated after a normal shutdown.
-2. **Choose your Windows drive** or drop the Windows folder onto the app. **Allow writes to this Windows drive** is on by default. Turn it off to compare or make Linux-only changes. The app checks the drive before requesting write access. Existing read-only mounts and standalone copies of SYSTEM stay read-only.
-3. **Compare devices** or **Unlock & compare** for [BitLocker](#unlock-a-bitlocker-drive). Approve Linux access once for this session. The [queue starts empty](docs/media/empty-queue.png). Select a device or use **Select all** for eligible exact matches.
-4. **Point each arrow at the system to update.** The [large arrow](docs/media/reverse.png) changes the sync direction. A small arrow queues that device in the opposite direction. Additions, removals, confirmed address changes and settings keep their destinations.
-5. **Review changes** shows the whole batch. Remove a row with **×** or go **Back** to keep editing. **Apply changes** saves the batch. A Linux update briefly disconnects Bluetooth, so keep a wired input device handy. [After sync](docs/media/done.png), reconnect without pairing again.
+2. [Choose your Windows drive](docs/media/drives.png) or drop a Windows folder or SYSTEM file onto the window. **Allow Windows changes** starts on. Turn it off to compare or make Linux-only changes. Existing read-only mounts and standalone copies of SYSTEM stay read-only.
+3. Choose **Compare devices** or **Unlock & compare** for [BitLocker](#unlock-a-bitlocker-drive). Approve Linux access once for this session. The [queue starts empty](docs/media/empty-queue.png).
+4. **Choose the system to update.** If your keyboard last worked on Linux, choose **Windows** in its row. You can also [drag the device onto that keycap](docs/media/drag.png). Click the selected destination again to remove it from the queue.
+5. **Review** shows the whole batch. Use **×** to drop a row or go **Back** to keep editing. **Apply changes** saves the batch. A Linux update briefly disconnects Bluetooth, so keep a wired input device handy. [After sync](docs/media/done.png), reconnect without pairing again. Where available, **Bluetooth settings** opens your desktop’s pairing panel.
+
+For a batch, [select all eligible matches](docs/media/devices.png) and press the Windows or Linux keycap to choose a destination. Click the [round switch between the keycaps](docs/media/reverse.png) or press **D** to reverse the default and redirect queued syncs. You can still change individual rows. Additions, removals, confirmed address changes and settings keep their destinations.
 
 [Undo](docs/media/undo.png) restores the last batch of saved pairings and settings while the affected records and Windows file still match. Another boot or a change by Bluetooth software can make undo unavailable. Quitting discards any pending queue.
 
@@ -58,6 +63,17 @@ You’ll need BlueZ, `pkexec` and a desktop polkit agent. Opening an unmounted d
   <a href="docs/media/mixed.png"><img src="docs/media/mixed.png" width="48%" alt="Two devices will use their Windows pairing and two will use Linux"></a>
   <a href="docs/media/review.png"><img src="docs/media/review.png" width="48%" alt="Review of four changes on both systems, including one confirmed address change"></a>
 </p>
+
+## Fold the window
+
+Click either silver hinge or press **Ctrl+B** to fold a floating window into one column. Press again to restore the previous width. Keyway folds automatically in narrow spaces. The direction switch moves into the header. Your queue and unsaved settings stay with you.
+
+<p align="center">
+  <a href="docs/media/dark.png"><img src="docs/media/dark.png" width="56%" alt="Keyway in dark mode with one Windows sync and two Linux syncs"></a>
+  <a href="docs/media/compact.png"><img src="docs/media/compact.png" width="40%" alt="The same choices in the folded window, with the switch above the list"></a>
+</p>
+
+Open [Help & appearance](docs/media/guide.png) with **F1** to switch between system, light and dark appearance or pause motion for the session. Keyway follows reduced motion and higher contrast when the desktop publishes those preferences.
 
 ## Unlock a BitLocker drive
 
@@ -76,7 +92,7 @@ The app doesn’t save the password or recovery key. A clipboard manager may kee
 
 ## Add a missing device
 
-Click **Add to Linux** or **Add to Windows** on the row to [queue a copy](docs/media/queued-linux.png). Click again to uncheck it. You can [review additions to both systems](docs/media/added-windows.png) together. The original pairing stays in place.
+Click **Add to Linux** or **Add to Windows** on the row to [queue a copy](docs/media/queued-linux.png). Click the checkmark to take it out of the queue. You can [review additions to both systems](docs/media/added-windows.png) together. The original pairing stays in place.
 
 To customize the new device, open its **›** and choose **Settings** on the [queued destination](docs/media/new-device.png). You can [give it a nickname](docs/media/new-settings.png) before applying. Removing that addition from the queue also discards its destination edits.
 
@@ -89,11 +105,17 @@ Use the **same Bluetooth adapter and accessory channel** on both systems. Window
 
 If the saved record cannot be reused, choose **Pair manually**. On Linux, select the nearby accessory and queue it. For Windows, choose a shared drive or USB stick for the [Windows pairing app](docs/media/windows.png). **Apply changes** runs these actions after the saved changes succeed. In Windows, select the accessory, choose **Review pairing** and [confirm the pairing](docs/media/windows-review.png). The companion runs without installation and carries no pairing data.
 
+**Need to enter a code?** Enable **Enter PIN in Keyway** when choosing a [nearby device on Linux](docs/media/manual-pin.png) or in the Windows companion. If the accessory requests a code, a masked field opens during pairing on [Linux](docs/media/pin-linux.png) or [Windows](docs/media/windows-pin.png). Use the code supplied by the accessory. Leave the switch off for system prompts, number comparison or a code you type on the accessory. The PIN belongs to the live pairing request. Keyway cannot retrieve an old PIN or change a device’s built-in code.
+
 Live pairing can replace the connection remembered by the accessory. Test it, then queue a sync from the system where it now works. Undo covers saved records only. Delete the exported file separately if you no longer need it.
 
 ## Edit device settings
 
-Open **›** beside a device, choose **Settings** on either card and switch between the Windows and Linux tabs. Each tab keeps its draft. Use **Queue edits** to return to the list, or **Cancel** to discard just this draft. Review shows the old value, new value and destination for each change. Removing an edit also clears any queued settings that require it.
+Open **›** beside a device, then **Settings** on either system. Switch sides with the tabs or keycaps. Each side keeps its draft. Where values differ, use the copy icon to bring over one value, such as a Linux nickname or Windows friendly name. Hover over a field for details.
+
+Click the [device name in the breadcrumb trail](docs/media/breadcrumbs.png) to return to that device. Choose **Devices** to jump back to the list with your search, scroll position and queue intact. If you’ve changed either tab, you can keep editing or discard the draft.
+
+Choose **Queue edits** to return to the list, or **Cancel** to discard this draft. Review shows the old value, new value and destination. Removing an edit also clears any queued settings that require it.
 
 <p align="center">
   <a href="docs/media/settings.mp4"><img src="docs/media/settings.png" width="48%" alt="Linux device settings with a nickname, wake switch and preferred connection"></a>
@@ -102,11 +124,28 @@ Open **›** beside a device, choose **Settings** on either card and switch betw
 
 [Watch the settings walkthrough](docs/media/settings.mp4) · [Windows settings](docs/media/settings-windows.png) · [Connection timing](docs/media/settings-timing.png) · [Review undo](docs/media/settings-undo.png)
 
-Linux offers nicknames, trust, blocking, wake, preferred and last-used connections, app icons, hardware IDs and LE timing. Windows exposes supported cached names, class and appearance. Available fields depend on the transport and existing record. A reconnect can refresh cached values. Pairing keys stay private. The editor shows negotiated security details as read-only.
+**[Correct a saved address](docs/media/address-edit.png)** on Windows, Linux or both. Use the accessory’s known identity address and, for Low Energy, its public or static random type. An incorrect address can prevent reconnection. Keyway checks for conflicts before saving. Remove pending syncs, additions and removals for this device first. This changes where the OS looks for the accessory. The physical radio and adapter addresses stay the same.
+
+Both systems also support cached names, class and appearance. Linux offers nicknames, trust, blocking, wake, connection preferences, icons, hardware IDs and LE timing. Windows supports separate Classic, Low Energy and friendly names. Fields depend on the transport and record. Reconnecting can refresh cached values.
+
+## Export and import
+
+1. Press **Ctrl+E** from **Devices** or an individual device. Click a name for both sides, a keycap for a whole system or a checkbox for one record. **Ctrl+A** toggles all. **Export JSON** saves current Windows and Linux settings in a new file. Apply any drafts you want included first.
+2. Open a `.keyway.json` file from your Linux file manager, press **Ctrl+I** or drop the file onto Keyway. If you haven’t compared devices yet, [choose the Windows drive](docs/media/open-config.png). Opening a file never applies changes.
+3. [Choose records to restore](docs/media/import-config.png). Keyway matches the OS, adapter, device address and transport. Missing, incompatible and read-only records are skipped.
+4. **Review** shows [every proposed change](docs/media/config-review.png) alongside your queue. **Apply changes** saves the batch with the usual backup and undo.
+
+<p align="center">
+  <a href="docs/media/configuration.mp4"><img src="docs/media/export-config.png" width="74%" alt="Select individual Windows and Linux device records for export"></a>
+</p>
+
+[Watch export and import](docs/media/configuration.mp4) · [File format and CLI](docs/cli.md#export-and-import)
+
+The Linux installer registers the `.keyway.json` file type. With the portable build, use **Ctrl+I** or open the file with `./bluetooth-key-sync Devices.keyway.json`.
 
 ## Use the CLI
 
-The same executable works without a display. Use the [command guide](docs/cli.md) for exact selectors, all 20 setting names, scripting and JSON output.
+The same executable works without a display. Use the [command guide](docs/cli.md) for exact selectors, all 22 setting names, scripting and JSON output.
 
 ```sh
 bluetooth-key-sync list
@@ -119,7 +158,7 @@ In the shell, use a device number from `list` to inspect a device with `show @2`
 
 ## Remove a pairing
 
-Open [device details](docs/media/remove.png) and choose **Remove** on one or both OS cards. **Keep** cancels a pending removal. Choose **Done**, [review the destination](docs/media/remove-review.png) and select **Apply changes** when ready.
+Open [device details](docs/media/remove.png) and use the trash icon on either or both OS cards. **Keep** cancels a pending removal. Choose **Done**, [review the destination](docs/media/remove-review.png) and select **Apply changes** when ready.
 
 Removal applies to the selected adapter. Windows can still display a cached device name. The accessory keeps its own settings. [Undo changes](docs/media/removed.png) can restore the pairing while the saved state still matches.
 
@@ -127,16 +166,18 @@ Removal applies to the selected adapter. Windows can still display a cached devi
 
 The app compares saved pairings on the same local adapter. A device’s temporary Bluetooth Low Energy (LE) address during discovery may differ from the identity the OS stores after pairing.
 
-When two **saved static LE addresses** differ, a shared device identity is stronger evidence than a matching name. [Check match](docs/media/match.png) shows the two records and the evidence. Nothing is selected based on a name alone. Choose **Different devices** if the suggestion is wrong. If Windows worked last, you can confirm the match and move the Linux record to that address. If Linux worked last and the addresses differ, pair in Windows again first.
+When two **saved static LE addresses** differ, a shared device identity is stronger evidence than a matching name. [Check match](docs/media/match.png) shows the two records and the evidence. Nothing is selected based on a name alone. Choose **Different devices** if the suggestion is wrong. If Windows worked last, you can confirm the match and move the Linux record to that address. If Linux worked last and the addresses differ, pairing again in Windows is the safest way to establish its current identity.
 
 Classic, LE and dual-mode accessories are supported where the two systems have compatible saved pairing data. For a device present on both systems, sync updates only shared fields. It skips missing transports and incomplete or conflicting records. See [device, address and drive compatibility](docs/compatibility.md) for the limits and research.
 
 ## Safety and controls
 
-The app keeps pairing values out of the interface and logs. A local worker saves a private backup under `/var/lib/bluetooth-key-sync/`, verifies the result and attempts rollback on failure. Windows changes edit the offline SYSTEM registry. Adding and removing devices can change its structure. Keep an independent system backup. Never force a hibernated or damaged volume writable.
+A local worker saves a backup under `/var/lib/bluetooth-key-sync/`, verifies the result and attempts rollback on failure. Windows changes edit the offline SYSTEM registry. Adding and removing devices can change its structure. Keep an independent system backup. Never force a hibernated or damaged volume writable.
 
-Run `bluetooth-key-sync --check` for local diagnostics. Add a Windows drive path to count Classic, LE, dual-mode and incomplete Windows records without writing or elevating. Never attach a hive, Bluetooth records or backups to an issue.
+Run `bluetooth-key-sync --check` for local diagnostics. Add a Windows drive path to count Classic, LE, dual-mode and incomplete Windows records without writing or elevating.
 
-Use **Tab** and **Shift+Tab** to move, **Enter** or **Space** to activate, **Ctrl+A** to toggle eligible exact matches, **Ctrl+R** to refresh, **F1** for Help and **Esc** to go back. **Help → Pause motion** stops the animation for this session. Set `BKS_REDUCED_MOTION=1` to start paused.
+Use **Tab** and **Shift+Tab** to move, **Enter** or **Space** to activate, **Ctrl+O** to open a folder, **Ctrl+A** to toggle eligible exact matches and **Ctrl+R** to refresh. Set `BKS_REDUCED_MOTION=1` to start paused.
 
-[Architecture, tests and packaging](ARCHITECTURE.md) · [MIT license](LICENSE.md) · [DM Sans license](assets/fonts/OFL.txt)
+**Ctrl+F** filters devices by name, nickname, type or address. Press **Enter** to focus the first result or **Ctrl+F** again to replace your search. **Esc** closes search without changing the queue or takes you back one screen.
+
+[Architecture, tests and packaging](ARCHITECTURE.md) · [MIT license](LICENSE.md) · [DM Sans license](assets/fonts/OFL.txt) · [Space Grotesk license](assets/fonts/SpaceGrotesk-OFL.txt)

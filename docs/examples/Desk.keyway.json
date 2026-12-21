@@ -1,0 +1,26 @@
+{
+  "format": "keyway.bluetooth",
+  "version": 1,
+  "windows": [
+    {
+      "adapter": "02:10:20:30:40:50",
+      "address": "C2:B0:34:17:00:02",
+      "name": "WH-1000XM5",
+      "transport": "Dual",
+      "settings": {
+        "friendly-name": "Studio audio"
+      }
+    }
+  ],
+  "linux": [
+    {
+      "adapter": "02:10:20:30:40:50",
+      "address": "C2:B0:34:17:00:01",
+      "name": "MX Master 3S",
+      "transport": "LowEnergy",
+      "settings": {
+        "alias": "Desk mouse"
+      }
+    }
+  ]
+}

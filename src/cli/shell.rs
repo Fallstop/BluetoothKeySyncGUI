@@ -7,11 +7,14 @@ use std::{
 };
 
 const GUIDE: &str = r#"Inspect     list    show DEVICE    nearby DEVICE    settings
+            export-config FILE.json [--os linux|windows] [--device DEVICE]
 Queue       sync linux|windows DEVICE|all    match WINDOWS LINUX
+            import-config FILE.json
             add linux|windows DEVICE         remove linux|windows DEVICE
             set linux|windows DEVICE FIELD=VALUE
             reset linux|windows DEVICE FIELD
             pair DEVICE NEARBY_ADDRESS       save FILE.exe
+            pair-pin DEVICE NEARBY_ADDRESS
             queue --to-linux DEVICE --set-linux DEVICE FIELD=VALUE ...
 Edit        queue    drop NUMBER    clear
 Finish      review    apply    undo    undo --apply    refresh    quit
@@ -65,7 +68,7 @@ impl Shortcuts {
                 | Change::Pair(device, ..) => {
                     *device = self.selector(device)?;
                 }
-                Change::All(_) | Change::Save(_) => {}
+                Change::All(_) | Change::Save(_) | Change::Import(_) => {}
             }
         }
         Ok(())
@@ -79,7 +82,9 @@ fn additions(words: &[&str]) -> Result<Args> {
         ["queue", tail @ ..] => (String::new(), tail),
         ["match", tail @ ..] => ("--match".into(), tail),
         ["pair", tail @ ..] => ("--pair-linux".into(), tail),
+        ["pair-pin", tail @ ..] => ("--pair-linux-pin".into(), tail),
         ["save", tail @ ..] => ("--save-windows".into(), tail),
+        ["import-config", tail @ ..] => ("--import-config".into(), tail),
         ["sync", side @ ("linux" | "windows"), "all"] => (format!("--all-to-{side}"), &[][..]),
         [
             action @ ("sync" | "add" | "remove" | "set" | "reset"),
@@ -119,6 +124,24 @@ fn handle(
         ["help"] | ["?"] => println!("{GUIDE}"),
         ["list"] => devices.list(&session.report),
         ["settings"] => view::settings(false),
+        ["export-config", ..] => {
+            let args = Args::parse(&words.iter().map(OsString::from).collect::<Vec<_>>())?;
+            ensure!(
+                args.command == Command::ExportConfig
+                    && args.drive.is_none()
+                    && !args.verbatim
+                    && !args.json,
+                "Use export-config FILE.json [--os linux|windows] [--device DEVICE]."
+            );
+            let device = args.device.as_deref().map(|s| devices.selector(s)).transpose()?;
+            super::export_config(
+                &session.report,
+                args.export_file.as_deref().unwrap(),
+                args.os,
+                device.as_deref(),
+                false,
+            )?;
+        }
         ["show", selector] => view::show(&session.report, &devices.selector(selector)?, false)?,
         ["nearby", selector] => nearby(&session.report, &devices.selector(selector)?, false)?,
         ["queue"] => view::print_lines(&view::lines(batch, &session.report)?, false, false),

@@ -29,7 +29,7 @@ use service::Controller;
 use store::{Edit, STALE, Target, UNDO_STALE, digest, hive_bytes};
 use windows::Windows;
 
-const READ_ONLY: &str = "Windows is read-only. Restart Windows into Linux, then choose the drive with Allow writes on. Registry copies and read-only mounts stay locked.";
+const READ_ONLY: &str = "Windows is read-only. Restart into Linux and enable Windows changes. Copies and read-only mounts stay locked.";
 const VERIFY: &str = "The new pairing could not be verified. No changes were made.";
 
 pub(crate) fn check_windows(file: &File) -> Result<crate::discovery::Counts> {
@@ -128,8 +128,11 @@ impl Engine {
             let target = Direction::ToLinux;
             let changes: Vec<_> =
                 plan.settings.iter().filter(|e| e.target == target && e.id == id).collect();
-            let expected =
-                self.report.editable(plan, id, target)?.settings.edited(&plan.settings, id, target);
+            let expected = self.report.editable(plan, id, target)?.settings.edited_preferences(
+                &plan.settings,
+                id,
+                target,
+            );
             if plan.adding(id, target) {
                 let edit = edits
                     .iter_mut()
@@ -168,9 +171,11 @@ impl Engine {
                     &expected,
                 )?;
             } else {
-                let after = bluez::apply_settings(&original, id.address, &changes, &expected)?;
+                let to = plan.destination(id, target)?;
+                store::check_move(&self.site.root, id, to)?;
+                let after = bluez::apply_settings(&original, to.address, &changes, &expected)?;
                 edits.push(Edit {
-                    target: Target::Linux { from: id, to: id },
+                    target: Target::Linux { from: id, to },
                     before: Zeroizing::new(original.as_bytes().to_vec()),
                     after,
                 });

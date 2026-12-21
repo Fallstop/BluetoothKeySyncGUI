@@ -322,6 +322,34 @@ fn write_interop_fixtures() -> Result<()> {
         engine.undo()?;
         assert!(fs::read(&hive)? == fs::read(output.join("added"))?);
         engine = engine.refresh()?;
+        let mut correction = plan(&[]);
+        for os in [ToLinux, ToWindows] {
+            let device = engine.report.device(id(2), os)?;
+            correction.stage_setting(device, os, DeviceAddress, Some(&id(22).address.to_string()))?;
+            correction.stage_setting(device, os, AddressType, Some("public"))?;
+        }
+        correction.stage_setting(
+            engine.report.device(id(2), ToLinux)?,
+            ToLinux,
+            Alias,
+            Some("Studio \\ café 🎧"),
+        )?;
+        correction.stage_setting(
+            engine.report.device(id(2), ToWindows)?,
+            ToWindows,
+            FriendlyName,
+            Some("Studio 🎧"),
+        )?;
+        engine.sync(correction)?;
+        fs::copy(&hive, output.join("corrected"))?;
+        fs::copy(
+            bluez::device_path(&engine.site.root, id(22)).join("info"),
+            output.join("corrected.ini"),
+        )?;
+        engine = engine.refresh()?;
+        engine.undo()?;
+        assert!(fs::read(&hive)? == fs::read(output.join("added"))?);
+        engine = engine.refresh()?;
     }
     engine.sync(plan(&[action(2, ToWindows, Remove), action(3, ToWindows, Remove)]))?;
     fs::copy(&hive, output.join("removed"))?;
@@ -544,6 +572,52 @@ fn virtual_radio_round_trip() -> Result<()> {
             Remove => ensure!(engine.report.windows_only.len() == 1 && engine.linux.entries.is_empty()),
         }
     }
+    // Use the new controls on both reconstructed records before starting the
+    // daemon again. Only the two emulated controllers exist in this guest.
+    use crate::{Setting, configuration::Configuration};
+    let initial = engine.report.pairs.clone();
+    let original_hive = hive_bytes(&engine.site.file)?;
+    let original_info = engine.current_info(id)?;
+    let le = initial[0].linux.transport == crate::Transport::LowEnergy;
+    let new_address = if le { "D2:AA:01:01:00:02" } else { "00:AA:01:01:00:02" };
+    let moved = Id { adapter: id.adapter, address: new_address.parse::<Address>().unwrap() };
+    let mut correction = Selection::default();
+    for target in [ToLinux, ToWindows] {
+        let device = engine.report.device(id, target)?;
+        correction.stage_setting(device, target, Setting::DeviceAddress, Some(new_address))?;
+        if le {
+            correction.stage_setting(device, target, Setting::AddressType, Some("static"))?;
+        }
+    }
+    engine.sync(correction)?;
+    engine = engine.refresh()?;
+    for target in [ToLinux, ToWindows] {
+        ensure!(engine.report.device(id, target).is_err());
+        let device = engine.report.device(moved, target)?;
+        ensure!(!le || device.settings.values[&Setting::AddressType] == "static");
+    }
+    engine.undo()?;
+    engine = engine.refresh()?;
+    ensure!(engine.report.pairs == initial);
+    ensure!(
+        hive_bytes(&engine.site.file)? == original_hive && engine.current_info(id)? == original_info
+    );
+    println!("Verified address correction and exact undo on both systems");
+
+    let path = PathBuf::from("/fixture/Devices.keyway.json");
+    Configuration::capture(&engine.report).save(&path)?;
+    let mut names = Selection::default();
+    for (side, field) in [(ToLinux, Setting::Alias), (ToWindows, Setting::FriendlyName)] {
+        names.stage_setting(engine.report.device(id, side)?, side, field, Some("Test accessory"))?;
+    }
+    engine.sync(names)?;
+    engine = engine.refresh()?;
+    let restore = Configuration::load(&path)?.restore(&engine.report, &Selection::default())?;
+    ensure!(restore.plan.settings.len() == 2 && restore.plan.mixed() && restore.skipped.is_empty());
+    engine.sync(restore.plan)?;
+    engine = engine.refresh()?;
+    ensure!(engine.report.pairs == initial);
+    println!("Verified configuration round trip on both systems");
     Ok(())
 }
 
@@ -768,5 +842,154 @@ fn group_resets_preserve_only_unrelated_metadata_and_comments() -> Result<()> {
     assert!(!changed.contains("Vendor="));
     engine.refresh()?.undo()?;
     assert_eq!(fs::read_to_string(file)?, info);
+    Ok(())
+}
+
+#[test]
+fn address_and_preferences_move_together_and_undo_byte_for_byte() -> Result<()> {
+    use crate::Setting::*;
+    let (mut engine, tmp) = fixtures::create()?;
+    let path = tmp.path().join("SYSTEM");
+    let mut hive = Independent::from_bytes(fs::read(&path)?)?;
+    let peer = format!(r"{RADIO}\c2b034170002");
+    let old_cache = format!(r"{PORT}\Devices\c2b034170002");
+    hive.set_value(&peer, "Address", RegValue::Qword(id(2).address.number()))?;
+    hive.set_value(&peer, "AddressType", RegValue::Dword(1))?;
+    hive.set_value(&peer, "Other", RegValue::Dword(117))?;
+    hive.create_key(&format!(r"{old_cache}\Other"))?;
+    let initial = hive.to_bytes();
+    fs::write(&path, &initial)?;
+    engine = engine.refresh()?;
+    let original = engine.report.clone();
+    let info = engine.current_info(id(2))?;
+    let mut edits = plan(&[]);
+    for target in [ToWindows, ToLinux] {
+        for n in 1..=3 {
+            let d = original.device(id(n), target)?;
+            edits.stage_setting(d, target, DeviceAddress, Some(&id(n + 20).address.compact()))?;
+        }
+        let d = original.device(id(2), target)?;
+        edits.stage_setting(d, target, AddressType, Some("public"))?;
+        edits.stage_setting(d, target, Name, Some("Studio"))?;
+    }
+    edits.stage_setting(
+        original.device(id(2), ToWindows)?,
+        ToWindows,
+        FriendlyName,
+        Some("Studio 🎧"),
+    )?;
+    engine.sync(edits)?;
+    let saved = engine.refresh()?;
+    for target in [ToWindows, ToLinux] {
+        for n in 1..=3 {
+            assert!(saved.report.device(id(n), target).is_err());
+            let d = saved.report.device(id(n + 20), target)?;
+            assert_eq!(d.settings.values[&DeviceAddress], d.id.address.to_string());
+        }
+        let d = saved.report.device(id(22), target)?;
+        assert_eq!(d.settings.values[&AddressType], "public");
+        assert_eq!(d.name, "Studio");
+    }
+    let hive = Independent::from_bytes(fs::read(&path)?)?;
+    let new_peer = format!(r"{RADIO}\c2b034170016");
+    assert!(hive.open(&peer).is_err());
+    assert!(hive.open(&old_cache).is_err());
+    assert!(hive.open(&format!(r"{PORT}\Devices\c2b034170016\Other")).is_ok());
+    assert_eq!(hive.get_value(&new_peer, "Address")?, RegValue::Qword(id(22).address.number()));
+    assert_eq!(hive.get_value(&new_peer, "AddressType")?, RegValue::Dword(0));
+    assert_eq!(hive.get_value(&new_peer, "Other")?, RegValue::Dword(117));
+    assert!(saved.current_info(id(22))?.contains("AddressType=public"));
+    assert_eq!(saved.report.undo.as_ref().unwrap().settings.len(), 11);
+    saved.undo()?;
+    let restored = saved.refresh()?;
+    assert_eq!(restored.report, original);
+    assert!(restored.current_info(id(2))? == info);
+    assert!(fs::read(&path)? == initial);
+    Ok(())
+}
+
+#[test]
+fn addresses_validate_on_the_worker_and_never_overwrite_a_destination() -> Result<()> {
+    use crate::{Setting::*, SettingEdit};
+    let (mut work, tmp) = fixtures::create()?;
+    let before = fs::read(tmp.path().join("SYSTEM"))?;
+    for target in [ToWindows, ToLinux] {
+        let mut selection = plan(&[]);
+        for input in [
+            None,
+            Some("xx"),
+            Some("00:00:00:00:00:00"),
+            Some("02:10:20:30:40:50"),
+            Some("C2:B0:34:17:00:02"),
+            Some("C0:00:00:00:00:00"),
+            Some("AB:00:00:00:00:09"),
+        ] {
+            selection.settings = vec![SettingEdit {
+                field: DeviceAddress,
+                id: id(1),
+                target,
+                value: input.map(str::to_string),
+            }];
+            assert!(work.sync(selection.clone()).is_err());
+        }
+        selection.clear();
+        for n in [1, 2] {
+            selection.stage_setting(
+                work.report.device(id(n), target)?,
+                target,
+                DeviceAddress,
+                Some("D0:00:00:00:00:10"),
+            )?;
+        }
+        assert!(work.sync(selection.clone()).is_err());
+        selection.settings.pop();
+        assert!(selection.select(Link { windows: id(1), linux: id(1) }, target).is_err());
+        selection.links.push(Link { windows: id(1), linux: id(1) });
+        assert!(work.sync(selection).is_err());
+    }
+    let mut move_linux = plan(&[]);
+    let cache = work.site.root.join(id(1).adapter.to_string()).join("cache");
+    fs::create_dir(&cache)?;
+    fs::write(cache.join(id(25).address.to_string()), "cached")?;
+    move_linux.stage_setting(
+        work.report.device(id(1), ToLinux)?,
+        ToLinux,
+        DeviceAddress,
+        Some(&id(25).address.compact()),
+    )?;
+    assert!(work.sync(move_linux).is_err());
+    assert!(fs::read(tmp.path().join("SYSTEM"))? == before);
+    assert!(!work.site.vault.join("latest").exists());
+    Ok(())
+}
+
+#[test]
+fn address_move_cannot_reuse_windows_cache_or_conflicting_mirror() -> Result<()> {
+    use crate::Setting::DeviceAddress;
+    for cache in [true, false] {
+        let (mut work, tmp) = fixtures::create()?;
+        let path = tmp.path().join("SYSTEM");
+        let mut hive = Independent::from_bytes(fs::read(&path)?)?;
+        if cache {
+            hive.create_key(&format!(r"{PORT}\Devices\c2b034170010"))?;
+        } else {
+            hive.set_value(&format!(r"{RADIO}\c2b034170002"), "Address", RegValue::Qword(123))?;
+        }
+        let before = hive.to_bytes();
+        fs::write(&path, &before)?;
+        work = work.refresh()?;
+        let mut move_record = plan(&[]);
+        for target in [ToWindows, ToLinux] {
+            move_record.stage_setting(
+                work.report.device(id(2), target)?,
+                target,
+                DeviceAddress,
+                Some(&id(16).address.compact()),
+            )?;
+        }
+        assert!(work.sync(move_record).is_err());
+        assert!(fs::read(&path)? == before);
+        assert!(work.current_info(id(2)).is_ok());
+    }
     Ok(())
 }

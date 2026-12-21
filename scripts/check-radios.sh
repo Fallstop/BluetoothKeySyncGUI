@@ -23,7 +23,7 @@ PY
 mkdir "$work/root"
 cd "$work/root"
 mkdir -p bin drivers sys dev proc run tmp var/lib etc fixture
-cp /bin/busybox bin/
+cp "${BKS_BUSYBOX:-/bin/busybox}" bin/busybox
 copy_bin() {
     cp -L "$1" "bin/$2"
     ldd "$1" | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | xargs -r cp --parents -L -t .
@@ -35,13 +35,26 @@ copy_bin "$daemon" bluetoothd
 copy_bin "$emulator" btvirt
 copy_bin "$test_bin" round-trip
 strip bin/round-trip
-modprobe --show-depends -d "$kernel" -S "$version" -a algif_hash algif_skcipher cmac ecb cbc \
-    aes_generic sha256_generic hmac ctr sha512_generic sha3_generic jitterentropy_rng drbg \
+# Resolve the guest kernel's names without loading any modules on the host.
+# Recent kernels list these built-ins without the old _generic suffix.
+probe=(modprobe --show-depends -d "$kernel" -S "$version")
+drivers=()
+for name in aes sha256 sha512 sha3; do
+    if "${probe[@]}" "${name}_generic" >/dev/null 2>&1; then name=${name}_generic; fi
+    drivers+=("$name")
+done
+"${probe[@]}" -a algif_hash algif_skcipher cmac ecb cbc "${drivers[@]}" hmac ctr jitterentropy_rng drbg \
     rfcomm bnep uinput hci_vhci | awk '$1 == "insmod" && !seen[$2]++ {print $2}' > "$work/modules"
 i=0
 while read -r ko; do
     i=$((i+1))
-    cp "$ko" "drivers/$(printf '%03d' "$i").ko"
+    module="drivers/$(printf '%03d' "$i").ko"
+    case $ko in
+        *.ko.zst) zstd -qdc "$ko" >"$module" ;;
+        *.ko.xz) xz -dc "$ko" >"$module" ;;
+        *.ko.gz) gzip -dc "$ko" >"$module" ;;
+        *) cp "$ko" "$module" ;;
+    esac
 done < "$work/modules"
 echo 'root:x:0:0:root:/:/bin/sh' >etc/passwd
 echo 'root:x:0:' >etc/group

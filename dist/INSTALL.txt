@@ -1,4 +1,4 @@
-Bluetooth Key Sync
+Keyway
 
 Run ./bluetooth-key-sync from this folder.
 
@@ -12,20 +12,28 @@ Install UDisks2 and NTFS support for drive mounting, the UDisks2 crypto
 plugin for BitLocker and a file chooser portal for browsing.
 
 Restart Windows into Linux. The app requests write access by default.
-Uncheck Allow writes to this Windows drive to keep it read-only.
+Turn off Allow Windows changes to keep it read-only.
 Approve Linux access once for the drive and Bluetooth pairings. On a locked
 drive, choose Unlock & compare and enter the BitLocker password or 48-digit
 recovery key. The account links open in your browser. The app does not save
 your key. Return to Drives or quit to release the drive.
 
-Start with an empty queue. Each arrow points to the system to update.
-Click Add to Linux or Add to Windows to queue a pairing. Click again to
-uncheck it. Open device details to edit Settings or queue a removal on
-either system. Review changes shows the whole queue. Apply changes saves
+Choose the system to update beside each device, or drag a device onto
+a keycap. Click the selected destination again to clear it. Use the round
+switch between the keycaps or press D to reverse sync direction.
+Use Ctrl+F to find a device or F1 for help.
+Click Add to Linux or Add to Windows to queue a missing pairing.
+Open device details to edit Settings or queue a removal on
+either system. Review shows the whole queue. Apply changes saves
 it. Keep a wired input device handy when updating Linux.
 
 Windows may still need driver setup. Pair manually offers a separate
-Windows app. Undo covers saved records only.
+Windows app. Turn on Enter PIN in Keyway for devices that ask you to enter
+a code. Undo covers saved records only.
+
+On Devices, Ctrl+E saves selected Windows and Linux settings to a new JSON
+file. Ctrl+I opens a file for review. After installation, you can also
+open a .keyway.json file directly from the file manager.
 
 For the CLI, run ./bluetooth-key-sync --help or ./bluetooth-key-sync shell.
 See docs/cli.md for commands, batch review, device fields and JSON output.

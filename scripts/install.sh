@@ -8,12 +8,22 @@ binary="$HOME/.local/bin/$app"
 launcher="$data/applications/$id.desktop"
 icon="$data/icons/hicolor/scalable/apps/$id.svg"
 metadata="$data/metainfo/$id.metainfo.xml"
+mime="$data/mime/packages/$id.xml"
 licenses="$data/licenses/$app"
 guide="$data/doc/$app/cli.md"
-owned=("$binary" "$icon" "$metadata" "$licenses/LICENSE.md" "$licenses/OFL.txt" "$guide" "$launcher")
+owned=("$binary" "$icon" "$metadata" "$mime" "$licenses/LICENSE.md" "$licenses/OFL.txt" "$licenses/SpaceGrotesk-OFL.txt" "$guide" "$launcher")
 marker=X-BluetoothKeySync-UserInstall=true
 
 fail() { echo "$*" >&2; exit 1; }
+
+refresh_keyway_associations() {
+    if command -v update-mime-database >/dev/null; then
+        update-mime-database "$data/mime" || echo "Could not refresh file types." >&2
+    fi
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database "$data/applications" || echo "Could not refresh file associations." >&2
+    fi
+}
 
 [[ $# -eq 0 || ( $# -eq 1 && $1 == --uninstall ) ]] || fail "Usage: $0 [--uninstall]"
 [[ -z ${SUDO_USER:-} ]] || fail "Run this installer as your desktop user without sudo."
@@ -28,8 +38,9 @@ fi
 
 if [[ ${1:-} == --uninstall ]]; then
     rm -f -- "${owned[@]}"
+    refresh_keyway_associations
     rmdir -- "$licenses" "${guide%/*}" 2>/dev/null || true
-    echo "Removed Bluetooth Key Sync from this account."
+    echo "Removed Keyway from this account."
     exit 0
 fi
 
@@ -48,7 +59,7 @@ trap 'rm -f -- "$entry"' EXIT
 while IFS= read -r line; do
     case $line in
         '[Desktop Entry]') printf '%s\n%s\n' "$line" "$marker" ;;
-        "Exec=$app") printf 'Exec="%s"\n' "$escaped" ;;
+        "Exec=$app %f") printf 'Exec="%s" %%f\n' "$escaped" ;;
         *) printf '%s\n' "$line" ;;
     esac
 done < "$dir/dist/$id.desktop" > "$entry"
@@ -56,8 +67,10 @@ done < "$dir/dist/$id.desktop" > "$entry"
 install -Dm644 -T "$entry" "$launcher"
 install -Dm644 -T "$dir/dist/logo.svg" "$icon"
 install -Dm644 -T "$dir/dist/$id.metainfo.xml" "$metadata"
+install -Dm644 -T "$dir/dist/$id.mime.xml" "$mime"
 install -Dm644 -T "$dir/LICENSE.md" "$licenses/LICENSE.md"
-install -Dm644 -T "$dir/assets/fonts/OFL.txt" "$licenses/OFL.txt"
+install -Dm644 -t "$licenses" "$dir/assets/fonts/OFL.txt" "$dir/assets/fonts/SpaceGrotesk-OFL.txt"
 install -Dm644 -T "$dir/docs/cli.md" "$guide"
 install -Dm755 -T "$source_bin" "$binary"
-echo "Open Bluetooth Key Sync from your applications menu or run $binary."
+refresh_keyway_associations
+echo "Open Keyway from your applications menu or run $binary."

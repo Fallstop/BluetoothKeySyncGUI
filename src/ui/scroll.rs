@@ -1,10 +1,10 @@
 //! Keep keyboard focus visible even when the list is taller than the window.
 use gpui::{
-    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollHandle, Window, canvas, fill,
-    point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Div, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ScrollHandle, Stateful, Window, canvas, fill, point, prelude::*, px, size,
 };
 
-use super::{Dashboard, Page};
+use super::{Dashboard, controls::column};
 
 struct Bar {
     left: f32,
@@ -41,31 +41,51 @@ impl Bar {
     }
 }
 
-impl Dashboard {
-    pub(super) fn prepare_rows(&mut self, cx: &Context<Self>) {
-        let report = &self.report;
-        let count = match self.page {
-            Page::Drives => self.drives.len() + 1,
-            Page::Nearby(_) => self.search.as_ref().map_or(0, |s| s.items.len()),
-            Page::Devices => {
-                report.pairs.len()
-                    + report.suggestions.len()
-                    + report.windows_only.len()
-                    + report.linux_only.len()
+/// A row is a focus group, never an extra tab stop. This also catches nested
+/// controls such as text inputs that own their own focus handles.
+pub(super) struct FocusList<'a> {
+    body: Stateful<Div>,
+    rows: &'a std::cell::RefCell<Vec<FocusHandle>>,
+    app: &'a App,
+    count: usize,
+}
+
+impl ParentElement for FocusList<'_> {
+    fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        let mut rows = self.rows.borrow_mut();
+        for child in children {
+            if self.count == rows.len() {
+                rows.push(self.app.focus_handle().tab_stop(false));
             }
-            _ => 0,
-        };
-        self.rows.resize_with(count, || {
-            std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true))
-        });
+            self.body.extend([column()
+                .id(("row", self.count))
+                .track_focus(&rows[self.count])
+                .flex_none()
+                .w_full()
+                .child(child)
+                .into_any_element()]);
+            self.count += 1;
+        }
+    }
+}
+
+impl IntoElement for FocusList<'_> {
+    type Element = Stateful<Div>;
+    fn into_element(self) -> Self::Element {
+        self.rows.borrow_mut().truncate(self.count);
+        self.body
+    }
+}
+
+impl Dashboard {
+    pub(super) fn focus_list<'a>(&'a self, body: Stateful<Div>, cx: &'a App) -> FocusList<'a> {
+        FocusList { body, rows: &self.rows, app: cx, count: 0 }
     }
 
     pub(super) fn reveal_focus(&self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(row) =
-            self.rows.iter().position(|buttons| buttons.iter().any(|f| f.is_focused(window)))
-        {
-            let header = if self.page == Page::Drives { 2 } else { 0 };
-            self.scroll.scroll_to_item(row + header);
+        let row = self.rows.borrow().iter().position(|row| row.contains_focused(window, cx));
+        if let Some(row) = row {
+            self.scroll.scroll_to_item(row);
             cx.notify();
         }
     }

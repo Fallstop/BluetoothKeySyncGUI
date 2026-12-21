@@ -31,9 +31,11 @@ compiler="$work/microsoft.net.compilers.toolset/tasks/net472/csc.exe"
 rsvg-convert -w 256 -h 256 dist/logo.svg -o "$work/logo.png"
 convert "$work/logo.png" -strip -define icon:auto-resize=256,64,48,32,24,16 "$work/key-sync.ico"
 rsvg-convert -w 96 -h 96 dist/logo.svg -o "$work/brand.png"
+rsvg-convert -w 198 assets/keyway/windows.svg -o "$work/windows.png"
 compile() {
     mono "$compiler" -noconfig -nologo -warnaserror -nostdlib+ -target:winexe -platform:anycpu \
-    -resource:"$work/brand.png",KeySync.logo.png -deterministic+ -optimize+ -win32manifest:windows/app.manifest -win32icon:"$work/key-sync.ico" \
+    -resource:"$work/brand.png",KeySync.logo.png -resource:"$work/windows.png",KeySync.windows.png \
+    -deterministic+ -optimize+ -win32manifest:windows/app.manifest -win32icon:"$work/key-sync.ico" \
     -r:"$ref/mscorlib.dll,$ref/System.dll,$ref/System.Core.dll,$ref/System.Drawing.dll,$ref/System.Windows.Forms.dll" \
     -r:"$ref/Facades/System.Runtime.dll,$ref/Facades/System.Runtime.InteropServices.WindowsRuntime.dll" \
     -r:"$ref/Facades/System.Threading.Tasks.dll,$ref/Facades/System.Collections.dll" \
@@ -45,7 +47,7 @@ compile -out:"$out/BluetoothKeySync.exe"
 (cd "$out" && sha256sum BluetoothKeySync.exe >SHA256SUMS-Windows)
 if [[ ${1:-} == --test ]]; then
     compile -out:"$work/tests.exe" -main:KeySync.PairWindowTests windows/tests/*.cs
-    xvfb-run -a mono "$work/tests.exe"
+    xvfb-run -a -s '-screen 0 1280x960x24' mono "$work/tests.exe"
     if [[ -n ${BKS_TEST_OUT:-} ]]; then
         install -Dm644 "$work/tests.exe" "$BKS_TEST_OUT"
     fi

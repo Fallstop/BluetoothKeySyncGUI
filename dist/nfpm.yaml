@@ -11,10 +11,10 @@ deb:
   compression: xz
 rpm:
   compression: xz
-  packager: Bluetooth Key Sync
+  packager: Keyway
   buildhost: linux
 archlinux:
-  packager: Bluetooth Key Sync
+  packager: Keyway
 contents:
   - src: bluetooth-key-sync
     dst: /usr/bin/bluetooth-key-sync
@@ -24,6 +24,8 @@ contents:
     dst: /usr/share/applications/nz.jmw.bluetooth-key-sync.desktop
   - src: dist/nz.jmw.bluetooth-key-sync.metainfo.xml
     dst: /usr/share/metainfo/nz.jmw.bluetooth-key-sync.metainfo.xml
+  - src: dist/nz.jmw.bluetooth-key-sync.mime.xml
+    dst: /usr/share/mime/packages/nz.jmw.bluetooth-key-sync.xml
   - src: dist/logo.svg
     dst: /usr/share/icons/hicolor/scalable/apps/nz.jmw.bluetooth-key-sync.svg
   - src: docs/cli.md
@@ -32,6 +34,8 @@ contents:
     dst: /usr/share/licenses/bluetooth-key-sync/LICENSE.md
   - src: assets/fonts/OFL.txt
     dst: /usr/share/licenses/bluetooth-key-sync/OFL.txt
+  - src: assets/fonts/SpaceGrotesk-OFL.txt
+    dst: /usr/share/licenses/bluetooth-key-sync/SpaceGrotesk-OFL.txt
 
 overrides:
   deb:

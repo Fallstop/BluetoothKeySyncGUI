@@ -1,10 +1,11 @@
-use crate::{Direction, Operation, discovery::Source};
-use gpui::{Context, Div, Pixels, div, prelude::*, px};
+use crate::{Direction, Operation};
+use gpui::{Animation, AnimationExt, Context, Div, Transformation, percentage, prelude::*, px};
+use std::time::Duration;
 
 use super::{
     Action, Busy, Dashboard, Icon,
     controls::{column, heading, row, spacer, strong},
-    motion::Bridge,
+    theme::Theme,
 };
 
 pub(super) fn count(n: usize, singular: &str) -> String {
@@ -23,169 +24,35 @@ fn action_results(saved: usize, outcome: &crate::tasks::Outcome) -> Vec<String> 
         ));
     }
     if outcome.exported {
-        lines.push("Windows app saved. Open it after booting Windows.".into());
+        lines.push("Windows app saved. Run it in Windows.".into());
     }
     lines
 }
 
 impl Dashboard {
-    pub(super) fn drives(&self, height: Pixels, cx: &Context<Self>) -> Div {
-        let p = self.palette;
-        let empty = self.drives.is_empty();
-        let short = height < px(600.) && (self.drives.len() > 1 || self.info.is_some());
-        let hint = if empty && self.info.is_none() {
-            "No Windows drive found. Open it in your file manager, then refresh."
-        } else {
-            "You can also drop a Windows folder or SYSTEM file here."
-        };
-        let mut options = self
-            .list("source-list")
-            .child(heading("Choose your Windows drive").mb(px(6.)))
-            .child(self.subtle(hint).mb(px(18.)));
-        for (i, source) in self.drives.iter().enumerate() {
-            let chosen = self.chosen == Some(i);
-            let hint = match source {
-                Source::Volume { encrypted: true, .. } => "Locked",
-                _ if !source.supports_updates() || !self.allow_writes => "Read-only",
-                Source::Hive(_) => "Windows",
-                Source::Volume { .. } => "NTFS",
-            };
-            options = options.child(
-                self.hit(("drive", i), source.title(), Action::Choose(i), cx)
-                    .track_focus(&self.rows[i][0])
-                    .flex_none()
-                    .h(px(if short { 64. } else { 76. }))
-                    .mb(px(8.))
-                    .px(px(17.))
-                    .gap(px(14.))
-                    .border_color(if chosen { p.ink } else { p.line })
-                    .rounded(px(13.))
-                    .child(if source.locked() { Icon::Lock } else { Icon::Drive }.draw(24., p.ink))
-                    .child(
-                        column()
-                            .min_w(px(0.))
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(strong(source.title()).truncate())
-                            .child(self.data(source.location())),
-                    )
-                    .child(self.subtle(hint))
-                    .child(
-                        row()
-                            .rounded_full()
-                            .size(px(19.))
-                            .border_1()
-                            .justify_center()
-                            .border_color(if chosen { p.ink } else { p.line })
-                            .when(chosen, |el| el.child(div().size(px(11.)).bg(p.ink).rounded_full())),
-                    ),
-            );
-        }
-        let selected = self.chosen.and_then(|index| self.drives.get(index));
-        let encrypted = selected.is_some_and(Source::locked);
-        options = options.child(
-            row()
-                .gap(px(6.))
-                .mt(px(3.))
-                .when(!empty, |el| {
-                    el.child(
-                        self.text_button("Choose folder", Some(Icon::Folder), Action::Browse(true), cx)
-                            .track_focus(&self.rows[self.drives.len()][0]),
-                    )
-                })
-                .child(
-                    self.text_button("Open SYSTEM file", Some(Icon::Drive), Action::Browse(false), cx)
-                        .track_focus(&self.rows[self.drives.len()][1]),
-                ),
-        );
-        // Keep the write preference visible even if the drive list scrolls.
-        let writes = selected.is_some_and(Source::supports_updates).then(|| {
-            let label = "Allow writes to this Windows drive";
-            let enabled = self.allow_writes;
-            self.hit("allow-writes", label, Action::AllowWrites, cx)
-                .role(gpui::Role::CheckBox)
-                .aria_toggled(if enabled { gpui::Toggled::True } else { gpui::Toggled::False })
-                .flex_none()
-                .mt(px(if short { 2. } else { 9. }))
-                .px(px(10.))
-                .h(px(48.))
-                .gap(px(10.))
-                .child(
-                    row()
-                        .size(px(18.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .justify_center()
-                        .border_color(if enabled { p.ink } else { p.muted })
-                        .when(enabled, |el| el.bg(p.ink).child(Icon::Check.draw(14., p.paper))),
-                )
-                .child(
-                    column()
-                        .child(strong(label).text_size(px(14.)))
-                        .child(self.subtle("Opens read-only if Windows hasn’t fully shut down.")),
-                )
-        });
-        let ready = match self.paired {
-            _ if encrypted => {
-                "Linux approval first, then your BitLocker password or recovery key.".to_owned()
-            }
-            Some(n) => format!("{} paired in Linux", count(n, "device")),
-            None => "Linux pairings require administrator access".to_owned(),
-        };
-        column()
-            .flex_1()
-            .min_h(px(0.))
-            .when(!short, |el| el.child(self.bridge(Bridge::Drives, Some(cx))))
-            .child(div().h(px(if self.compact || self.info.is_some() { 6. } else { 35. })).flex_none())
-            .child(options)
-            .children(writes)
-            .child(
-                row()
-                    .flex_none()
-                    .py(px(if short { 7. } else { 14. }))
-                    .gap(px(8.))
-                    .child(Icon::Lock.draw(16., p.muted))
-                    .child(self.subtle(ready)),
-            )
-            .child(self.bottom().child(spacer()).child(self.primary(
-                if empty {
-                    "Choose folder"
-                } else if encrypted {
-                    "Unlock & compare"
-                } else {
-                    "Compare devices"
-                },
-                if empty {
-                    Icon::Folder
-                } else if encrypted {
-                    Icon::Lock
-                } else {
-                    Icon::Right
-                },
-                (selected.is_some() || empty).then_some(Action::Compare),
-                cx,
-            )))
-    }
-
     pub(super) fn loading(&self, task: Busy) -> Div {
-        let (title, note) = match task {
-            Busy::Finding => ("Looking for Windows…", "Checking local drives"),
-            Busy::Opening => ("Opening Windows…", "Your desktop may ask for administrator access."),
-            Busy::Unlocking => {
-                ("Unlocking the drive…", "Comparing pairings once Windows is available.")
-            }
-            Busy::Refreshing => ("Checking devices…", "Reading both systems"),
-            Busy::Saving if !self.extras.pairings.is_empty() => {
-                ("Applying changes…", "Keep the accessory nearby and approve the Linux pairing prompt.")
-            }
-            Busy::Saving if self.queue.is_empty() => {
-                ("Saving the Windows app…", "Writing the selected file.")
-            }
-            Busy::Saving if self.managing() => {
-                ("Saving changes…", "Backing up and checking each pairing")
-            }
-            Busy::Saving => ("Syncing devices…", "Saving a backup and verifying each change"),
-            Busy::Restoring => ("Restoring pairings…", "Checking the previous backup"),
+        let title = match task {
+            Busy::Finding => "Looking for Windows…",
+            Busy::Opening => "Opening Windows…",
+            Busy::Unlocking => "Unlocking drive…",
+            Busy::Refreshing => "Checking devices…",
+            Busy::Saving if !self.extras.pairings.is_empty() => "Applying changes…",
+            Busy::Saving if self.queue.is_empty() => "Saving Windows app…",
+            Busy::Saving if self.managing() => "Saving changes…",
+            Busy::Saving => "Syncing devices…",
+            Busy::Restoring => "Restoring pairings…",
+        };
+        let spinner = Icon::Refresh.draw(38., self.palette.accent);
+        let spinner = if self.motion.active {
+            spinner
+                .with_animation(
+                    "working",
+                    Animation::new(Duration::from_millis(1100)).repeat().with_max_fps(30.),
+                    |icon, t| icon.with_transformation(Transformation::rotate(percentage(t))),
+                )
+                .into_any_element()
+        } else {
+            spinner.into_any_element()
         };
         column()
             .flex_1()
@@ -193,16 +60,16 @@ impl Dashboard {
             .justify_center()
             .gap(px(8.))
             .pb(px(65.))
-            .child(self.bridge(Bridge::Progress, None))
+            .child(spinner)
             .child(heading(title))
-            .child(self.subtle(note))
     }
 
     pub(super) fn complete(&self, cx: &Context<Self>) -> Div {
         let actions = &self.finished_actions;
+        let saved = self.finished.total();
         let removals = actions.iter().filter(|a| a.operation == Operation::Remove).count();
         let follow_ups = self.outcome.paired + usize::from(self.outcome.exported);
-        let applied = self.finished_count + follow_ups;
+        let applied = saved + follow_ups;
         let title = if !self.outcome.errors.is_empty() {
             if applied > 0 {
                 "Some changes need attention".into()
@@ -213,57 +80,90 @@ impl Dashboard {
             format!("{} applied", count(applied, "change"))
         } else if self.restored {
             "Pairings restored".into()
-        } else if self.finished_count == 1 && removals == 1 {
+        } else if saved == 1 && removals == 1 {
             format!("Removed from {}", actions[0].target.target())
-        } else if self.finished_count == 1 && actions.len() == 1 {
+        } else if saved == 1 && actions.len() == 1 {
             format!("{} pairing saved", actions[0].target.target())
         } else if !actions.is_empty() || self.finished_settings > 0 {
-            format!("{} saved", count(self.finished_count, "change"))
+            format!("{} saved", count(saved, "change"))
         } else {
-            format!("{} synced", count(self.finished_count, "device"))
+            format!("{} synced", count(saved, "device"))
         };
-        let message = if self.finished_count == 0 {
-            "Check the details below and try again."
-        } else if self.restored {
-            "The original pairings are back in place."
-        } else if self.finished_settings == self.finished_count {
-            "Your device settings have been saved."
-        } else if removals == self.finished_count {
-            "The selected pairings were removed. Undo restores the saved records."
-        } else if actions
-            .iter()
-            .any(|a| a.target == Direction::ToWindows && a.operation == Operation::Add)
-        {
-            "Windows records saved. Restart into Windows to check the connection and driver setup."
-        } else if !actions.is_empty() || self.finished_settings > 0 {
-            "The selected changes are saved. Reconnect any devices you added."
-        } else if self.finished_mixed {
-            "Both systems are updated. Reconnect without pairing again."
-        } else if self.finished_target == Direction::ToLinux {
-            "Reconnect your devices in Linux without pairing again."
-        } else {
-            "Restart into Windows and reconnect your devices."
-        };
+        let message =
+            if saved == 0 || self.restored || self.finished_settings == saved || removals == saved {
+                None
+            } else if actions
+                .iter()
+                .any(|a| a.target == Direction::ToWindows && a.operation == Operation::Add)
+            {
+                Some("Restart in Windows to finish driver setup.")
+            } else if !actions.is_empty() || self.finished_settings > 0 {
+                Some("Reconnect any devices you added.")
+            } else if self.finished.mixed() {
+                Some("Reconnect without pairing again.")
+            } else if self.finished.linux > 0 {
+                Some("Reconnect in Linux without pairing again.")
+            } else {
+                Some("Restart in Windows and reconnect.")
+            };
+        let p = self.palette;
+        let attention = self.motion.signal == super::motion::Signal::Warning;
+        let color = if attention { p.warn } else { p.ok };
+        let stamp = row()
+            .size(px(if self.compact { 56. } else { 80. }))
+            .flex_none()
+            .justify_center()
+            .rounded(px(20.))
+            .bg(color.opacity(0.10))
+            .border_1()
+            .border_color(color.opacity(0.26))
+            .child(
+                self.result_mark(
+                    if attention { Icon::Warning } else { Icon::CircleCheck }
+                        .draw(if self.compact { 34. } else { 48. }, color),
+                ),
+            );
         let mut body = self
             .list("done-list")
             .items_center()
+            .text_center()
+            .py(px(8.))
             .child(spacer())
-            .child(self.bridge(Bridge::Done, Some(cx)))
-            .child(heading(title).mt(px(16.)));
-        let mut lines = action_results(self.finished_count, &self.outcome);
-        if lines.is_empty() {
+            .child(stamp)
+            .child(heading(title).mt(px(if self.compact { 10. } else { 18. })))
+            .when(self.finished.mixed(), |el| {
+                el.child(
+                    row()
+                        .gap(px(19.))
+                        .mt(px(12.))
+                        .flex_none()
+                        .child(self.destination(Direction::ToWindows, None))
+                        .child(strong(self.finished.windows.to_string()))
+                        .child(self.destination(Direction::ToLinux, None))
+                        .child(strong(self.finished.linux.to_string())),
+                )
+            });
+        let mut lines = action_results(saved, &self.outcome);
+        if lines.is_empty()
+            && let Some(message) = message
+        {
             lines.push(message.into());
         }
         for line in lines {
-            body = body.child(self.subtle(line).mt(px(8.)));
+            body = body.child(self.subtle(line).text_size(px(14.)).mt(px(10.)));
         }
         for error in &self.outcome.errors {
-            body = body.child(strong(error.clone()).mt(px(10.)));
+            body = body.child(strong(error.clone()).text_color(p.danger).mt(px(10.)));
         }
         if let Some(receipt) = &self.receipt {
-            body = body.child(self.data(format!("Backup   {}", receipt.backup)).mt(px(17.)));
+            let path = receipt.backup.clone();
+            body = body.child(
+                self.text_button("Copy backup path", Some(Icon::Copy), Action::CopyBackup, cx)
+                    .mt(px(16.))
+                    .tooltip(move |_, cx| cx.new(|_| super::controls::Tip(path.clone().into())).into()),
+            );
             if let Some(warning) = &receipt.warning {
-                body = body.child(strong(warning.clone()).mt(px(14.)));
+                body = body.child(strong(warning.clone()).text_color(p.warn).mt(px(14.)));
             }
         }
         column().flex_1().min_h(px(0.)).child(body.child(spacer())).child(
@@ -281,6 +181,14 @@ impl Dashboard {
                     ))
                 })
                 .child(spacer())
+                .when(self.bluetooth.is_some() && self.motion.targets.linux > 0, |el| {
+                    el.child(self.text_button(
+                        if self.compact { "Bluetooth" } else { "Bluetooth settings" },
+                        Some(Icon::External),
+                        Action::BluetoothSettings,
+                        cx,
+                    ))
+                })
                 .child(self.primary("Done", Icon::Check, Some(Action::Devices), cx)),
         )
     }
@@ -315,29 +223,42 @@ impl Dashboard {
             self.compact || history.devices.len() + history.actions.len() + history.settings.len() >= 6;
         let header = self.review_heading(label, message.into(), dense);
         let mut content = self.list("undo-devices");
-        for (device, label) in
-            history.devices.iter().map(|(d, target)| (d, target.target().to_owned())).chain(
-                history.actions.iter().map(|(d, action)| {
-                    let verb =
-                        if action.operation == Operation::Add { "Remove from" } else { "Restore on" };
-                    (d, format!("{verb} {}", action.target.target()))
-                }),
-            )
+        for (device, target, undo) in history
+            .devices
+            .iter()
+            .map(|(d, target)| (d, *target, None))
+            .chain(history.actions.iter().map(|(d, a)| (d, a.target, Some(a.operation))))
         {
+            let operation = match undo {
+                Some(Operation::Add) => "Remove added pairing",
+                Some(Operation::Remove) => "Restore removed pairing",
+                None => "Restore pairing",
+            };
             content = content.child(
                 row()
-                    .py(px(14.))
-                    .gap(px(16.))
+                    .py(px(if dense { 9. } else { 14. }))
+                    .gap(px(14.))
                     .border_t_1()
                     .border_color(self.palette.line)
                     .flex_none()
+                    .child(self.art.hardware(
+                        Icon::for_device(device.icon.as_deref(), &device.name),
+                        if dense { 34. } else { 42. },
+                        self.palette.accent,
+                    ))
                     .child(
-                        Icon::for_device(device.icon.as_deref(), &device.name)
-                            .draw(23., self.palette.ink),
+                        column()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(strong(device.label()).truncate())
+                            .child(self.data(device.id.address.to_string())),
                     )
-                    .child(strong(device.label()).flex_1().min_w(px(0.)).truncate())
-                    .child(self.subtle(label))
-                    .child(self.data(device.id.address.to_string())),
+                    .child(self.subtle(operation).text_color(if undo == Some(Operation::Add) {
+                        self.palette.danger
+                    } else {
+                        self.palette.muted
+                    }))
+                    .child(self.destination(target, None)),
             );
         }
         for (device, edit) in &history.settings {
@@ -360,69 +281,146 @@ impl Dashboard {
     }
 
     pub(super) fn guide(&self, cx: &Context<Self>) -> Div {
-        let mut sections =
-            self.list("guide").pt(px(18.)).child(heading("Keep the pairing that works").mb(px(14.)));
-        let instructions = [
-            (
-                "Which direction?",
-                "Keep the system where each accessory last worked. The big arrow changes the sync direction. A small arrow changes one row. Additions, matches, removals and settings keep their destination.",
-            ),
-            (
-                "Where’s Windows?",
-                "Restart Windows and choose Linux from the boot menu. Select the drive, drop its folder here or open Windows/System32/config/SYSTEM. For BitLocker, choose Unlock & compare and enter the drive password or recovery key.",
-            ),
-            (
-                "Can I update Windows?",
-                "Restart Windows directly into Linux. The app requests write access by default. Registry copies and drives that fail the shutdown check stay read-only.",
-            ),
-            (
-                "Only on one system?",
-                "Choose Add to Linux or Add to Windows to queue a copy. Open its settings to customize the new pairing, or click the checkmark to cancel.",
-            ),
-            (
-                "Remove a pairing?",
-                "Open device details and select Remove on one or both systems. Choose Keep to cancel a removal. Review changes shows the entire queue.",
-            ),
-            (
-                "Edit device settings",
-                "Open the chevron beside a device and choose Settings on either system. Changed values appear in review. Nothing is saved until you choose Apply changes.",
-            ),
-            (
-                "Why do the addresses differ?",
-                "Low Energy devices can change their address. We compare the addresses stored by Windows and Linux. Check both entries before accepting a match based on a name.",
-            ),
-            (
-                "What changes?",
-                "Review the queue before you apply it. Linux updates briefly disconnect Bluetooth. Undo can restore saved records while they still match. Live pairing and exported files are separate.",
-            ),
-            (
-                "Keyboard",
-                "Tab moves between controls. Enter or Space activates one. Ctrl+A toggles exact matches. Ctrl+R refreshes. Esc goes back.",
-            ),
-        ];
-        for (title, detail) in instructions {
-            sections = sections.child(
-                column()
-                    .flex_none()
-                    .py(px(11.))
-                    .gap(px(4.))
-                    .child(strong(title))
-                    .child(self.subtle(detail).text_size(px(14.)).line_height(px(21.))),
+        let p = self.palette;
+        let mut themes = row().bg(p.hover).rounded(px(11.)).p(px(3.));
+        for (theme, label, icon) in [
+            (Theme::System, "System", Icon::System),
+            (Theme::Light, "Light", Icon::Sun),
+            (Theme::Dark, "Dark", Icon::Moon),
+        ] {
+            let active = Theme::current(cx) == theme;
+            themes = themes.child(
+                self.button(("theme", theme as usize), label, Action::SetTheme(theme), cx)
+                    .role(gpui::Role::RadioButton)
+                    .aria_toggled(if active { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .gap(px(6.))
+                    .px(px(11.))
+                    .h(px(31.))
+                    .rounded(px(8.))
+                    .when(active, |el| el.bg(p.tile).text_color(p.accent))
+                    .when(!active, |el| el.hover(move |s| s.bg(p.line)))
+                    .child(icon.draw(16., if active { p.accent } else { p.muted }))
+                    .child(strong(label).text_size(px(13.))),
             );
         }
-        column().min_h(px(0.)).flex_1().child(sections).child(
-            self.bottom()
-                .child(self.subtle(format!("Bluetooth Key Sync  {}", env!("CARGO_PKG_VERSION"))))
-                .when(!cx.reduce_motion(), |el| {
-                    el.child(self.text_button(
-                        if self.motion_paused { "Resume motion" } else { "Pause motion" },
-                        None,
-                        Action::PauseMotion,
+        let options = row()
+            .py(px(13.))
+            .gap(px(12.))
+            .flex_none()
+            .child(strong("Appearance"))
+            .child(spacer())
+            .child(themes);
+        let mut sections = self.focus_list(self.list("guide"), cx).child(options);
+        if self.bluetooth.is_some() {
+            sections = sections.child(
+                row()
+                    .flex_none()
+                    .py(px(9.))
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(strong("Reconnect"))
+                    .child(spacer())
+                    .child(self.text_button(
+                        "Bluetooth settings",
+                        Some(Icon::External),
+                        Action::BluetoothSettings,
                         cx,
-                    ))
-                })
-                .child(self.text_button("Close", Some(Icon::Close), Action::Help, cx)),
-        )
+                    )),
+            );
+        }
+        let instructions = [
+            (
+                Icon::Swap,
+                "Which system do I update?",
+                "Keep the system where your device last worked. Select the other system or drag the device to its keycap.",
+            ),
+            (
+                Icon::Adjust,
+                "Edit a device",
+                "Choose › then Settings. Use the tabs or keycaps to switch systems. Copy transfers one value.",
+            ),
+            (
+                Icon::File,
+                "Export and import",
+                "Ctrl+E exports settings. Ctrl+I or drop a file to review it. Select a row, system or individual record.",
+            ),
+            (
+                Icon::Bluetooth,
+                "Pair with a PIN",
+                "Choose Pair manually, then Enter PIN in Keyway. Wait for the device to request a code.",
+            ),
+            (
+                Icon::Tag,
+                "Address changes",
+                "Check the accessory and channel. Edit only its saved identity address. A temporary address can change.",
+            ),
+            (
+                Icon::Drive,
+                "Open Windows",
+                "Restart directly into Linux. Choose a drive, drop a Windows folder or open Windows/System32/config/SYSTEM.",
+            ),
+            (
+                Icon::Lock,
+                "Read-only drives",
+                "Registry copies, read-only mounts and Windows drives that haven’t fully shut down stay read-only.",
+            ),
+            (
+                Icon::Shield,
+                "Undo",
+                "A backup restores saved records while they still match. Live pairing and exported files are separate.",
+            ),
+            (
+                Icon::Keyboard,
+                "Shortcuts",
+                "Ctrl+B fold  ·  Ctrl+O open  ·  Ctrl+F find  ·  Ctrl+A select all  ·  D switch direction  ·  Ctrl+R refresh  ·  Esc back",
+            ),
+        ];
+        for (icon, title, detail) in instructions {
+            sections = sections.child(
+                row()
+                    .items_start()
+                    .flex_none()
+                    .gap(px(14.))
+                    .py(px(15.))
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(icon.draw(21., p.accent))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(4.))
+                            .child(strong(title))
+                            .child(self.subtle(detail).text_size(px(14.)).line_height(px(21.))),
+                    ),
+            );
+        }
+        column()
+            .min_h(px(0.))
+            .flex_1()
+            .child(
+                heading("Help & appearance")
+                    .when(self.compact, |el| el.text_size(px(23.)))
+                    .mt(px(7.))
+                    .mb(px(4.)),
+            )
+            .child(sections)
+            .child(
+                self.bottom()
+                    .child(self.subtle(format!("Keyway  {}", env!("CARGO_PKG_VERSION"))))
+                    .when(!cx.reduce_motion(), |el| {
+                        el.child(self.text_button(
+                            if self.motion_paused { "Resume motion" } else { "Pause motion" },
+                            Some(if self.motion_paused { Icon::Play } else { Icon::Pause }),
+                            Action::PauseMotion,
+                            cx,
+                        ))
+                    })
+                    .when(cx.reduce_motion(), |el| {
+                        el.child(self.subtle("Motion off in system settings"))
+                    })
+                    .child(self.text_button("Close", Some(Icon::Close), Action::Help, cx)),
+            )
     }
 }
 

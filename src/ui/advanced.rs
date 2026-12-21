@@ -3,16 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
-use gpui::{
-    AnimationExt, Context, Div, Entity, Role, ScrollHandle, SpringAnimation, SpringConfig,
-    SpringPlayback, Toggled, div, prelude::*, px,
-};
+use gpui::{Context, Div, Entity, Role, ScrollHandle, Toggled, div, prelude::*, px, rgb};
 
 use super::{
     Action, Dashboard, Icon as Glyph, Page, Row,
-    controls::{column, heading, row, spacer, strong},
+    controls::{Tip, column, heading, row, spacer, strong},
     input::{Changed, Input},
     pages::count,
+    theme::{BLUE, GOLD, NAVY},
 };
 use crate::{Control, Device, Direction, Selection, Setting, Setting::*, Values};
 
@@ -30,6 +28,7 @@ pub(super) enum Edit {
     Toggle(Setting),
     Choose(Setting, &'static str),
     Step(Setting, i32),
+    Copy(Setting),
     Revert(Setting),
     Default(Setting),
     Expand(Group),
@@ -65,7 +64,13 @@ impl Form {
                 }
                 let text = values.get(&key).map(String::as_str).unwrap_or_default();
                 let input = cx.new(|cx| Input::new(key.label(), text, cx));
-                cx.subscribe(&input, |_, _, _: &Changed, cx| cx.notify()).detach();
+                cx.subscribe(&input, |this, _, _: &Changed, cx| {
+                    if matches!(this.info, Some(super::Notice::Discard(_))) {
+                        this.info = None;
+                    }
+                    cx.notify();
+                })
+                .detach();
                 fields.insert(key, input);
             }
         }
@@ -102,6 +107,39 @@ pub(super) struct Editor {
     forms: BTreeMap<Direction, Form>,
 }
 
+impl Editor {
+    pub(super) fn side(&self) -> Direction {
+        self.side
+    }
+
+    pub(super) fn available(&self, os: Direction) -> bool {
+        self.forms.contains_key(&os)
+    }
+
+    /// Copy only the requested field. Never overwrite a second tab when
+    /// switching sides, and use its current draft when it has been edited.
+    fn counterpart<'a>(&'a self, key: Setting, cx: &'a Context<Dashboard>) -> Option<&'a str> {
+        let other = self.side.reverse();
+        let source = self.forms.get(&other)?;
+        let field = match key {
+            Alias => FriendlyName,
+            FriendlyName => Alias,
+            LeName => Name,
+            Name if !Name.supports(other, &source.device) => LeName,
+            _ => key,
+        };
+        if !field.supports(other, &source.device) {
+            return None;
+        }
+        let value = source.value(field, cx)?;
+        if self.forms[&self.side].value(key, cx) == Some(value) {
+            return None;
+        }
+        key.normalize(value).ok()?;
+        Some(value)
+    }
+}
+
 impl Dashboard {
     pub(super) fn open_settings(&mut self, item: Row, side: Direction, cx: &mut Context<Self>) {
         let (device, pair) = self.entry(item);
@@ -120,18 +158,16 @@ impl Dashboard {
                 }
                 _ => continue,
             };
-            let locked = if os == Direction::ToWindows && self.report.read_only.is_some() {
-                Some("Windows is read-only. Reopen the drive with writes allowed to edit.".into())
-            } else if self
-                .queue
-                .actions
-                .iter()
-                .any(|a| a.id == device.id && a.target == os && a.operation == crate::Operation::Remove)
-            {
-                Some("Queued for removal. Choose Keep in device details to edit this pairing.".into())
-            } else {
-                device.settings.unavailable.clone()
-            };
+            let locked =
+                if os == Direction::ToWindows && self.report.read_only.is_some() {
+                    Some("Windows is read-only. Reopen with writes enabled.".into())
+                } else if self.queue.actions.iter().any(|a| {
+                    a.id == device.id && a.target == os && a.operation == crate::Operation::Remove
+                }) {
+                    Some("Choose Keep before editing this pairing.".into())
+                } else {
+                    device.settings.unavailable.clone()
+                };
             forms.insert(os, Form::new(device, os, &self.queue, locked, cx));
         }
         if !forms.contains_key(&side) {
@@ -139,6 +175,16 @@ impl Dashboard {
         }
         self.navigate(Page::Advanced(item));
         self.editor = Some(Editor { side, forms });
+    }
+
+    pub(super) fn has_unqueued_edits(&self, cx: &Context<Self>) -> bool {
+        // Editing rebuilds this device's preferences at the end of the
+        // selection. Ignore ordering, but protect invalid drafts as well.
+        self.editor.is_some()
+            && !self.draft(cx).is_ok_and(|plan| {
+                plan.settings.len() == self.queue.settings.len()
+                    && plan.settings.iter().all(|item| self.queue.settings.contains(item))
+            })
     }
 
     fn draft(&self, cx: &Context<Self>) -> Result<Selection> {
@@ -162,19 +208,33 @@ impl Dashboard {
             }
         }
         self.report.validate_settings(&plan)?;
+        self.extras.check_addresses(&plan)?;
         Ok(plan)
     }
 
     pub(super) fn edit_preference(&mut self, action: Edit, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else { return };
         let can_switch = matches!(action, Edit::Side(side) if editor.forms.contains_key(&side));
+        if let Edit::Copy(key) = action {
+            if let Some(value) = editor.counterpart(key, cx).map(str::to_owned)
+                && let Some(form) = editor.forms.get_mut(&editor.side)
+            {
+                form.put(key, Some(value), cx);
+                self.motion.tap(editor.side);
+            }
+            return;
+        }
         let Some(form) = editor.forms.get_mut(&editor.side) else { return };
         match action {
             Edit::Side(side) if can_switch => {
-                editor.side = side;
-                self.scroll = ScrollHandle::new();
+                self.motion.tap(side);
+                if editor.side != side {
+                    self.page_opened = std::time::Instant::now();
+                    editor.side = side;
+                    self.scroll = ScrollHandle::new();
+                }
             }
-            Edit::Side(_) => {}
+            Edit::Side(_) | Edit::Copy(_) => {}
             Edit::Queue => match self.draft(cx) {
                 Ok(plan) => {
                     self.queue = plan;
@@ -237,19 +297,7 @@ impl Dashboard {
     }
 
     fn switch(&self, key: Setting, value: Option<&str>, cx: &Context<Self>) -> impl IntoElement {
-        let p = self.palette;
         let on = value == Some("true");
-        let spring = SpringAnimation::new(SpringConfig::new(430., 34., 1.))
-            .to(u8::from(on) as f32)
-            .playback(if self.reduced { SpringPlayback::Completed } else { SpringPlayback::Running });
-        let thumb = div()
-            .relative()
-            .size(px(15.))
-            .rounded_full()
-            .bg(if on { p.paper } else { p.ink })
-            .with_spring(("switch-knob", key as usize), spring, |knob, t| {
-                knob.left(px(17. * t.clamp(0., 1.)))
-            });
         self.hit(("switch", key as usize), key.label(), Action::Edit(Edit::Toggle(key)), cx)
             .role(Role::Switch)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -263,15 +311,7 @@ impl Dashboard {
             } else {
                 "Off"
             }))
-            .child(
-                row()
-                    .w(px(40.))
-                    .h(px(23.))
-                    .px(px(4.))
-                    .bg(if on { p.ink } else { p.line })
-                    .rounded_full()
-                    .child(thumb),
-            )
+            .child(self.toggle(("switch-knob", key as usize), on))
     }
 
     fn stepper(&self, key: Setting, delta: i32, cx: &Context<Self>) -> impl IntoElement {
@@ -285,29 +325,62 @@ impl Dashboard {
         .w(px(29.))
         .h(px(34.))
         .justify_center()
-        .text_size(px(19.))
-        .child(if up { "+" } else { "−" })
+        .child(if up { Glyph::Plus } else { Glyph::Minus }.draw(15., self.palette.ink))
     }
     fn setting_line(&self, form: &Form, key: Setting, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let compact = self.compact;
         let value = form.value(key, cx);
         let changed = value != form.old(key);
+        let editor = self.editor.as_ref().expect("editor page");
         let label = column()
             .flex_1()
             .min_w(px(0.))
             .gap(px(2.))
             .child(
                 row()
+                    .id(("field-help", key as usize))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(key.hint().into())).into())
                     .gap(px(7.))
                     .child(strong(key.label()).text_size(px(14.)))
-                    .when(changed, |el| el.child(div().size(px(5.)).rounded_full().bg(p.ink))),
+                    .when(changed, |el| el.child(div().size(px(6.)).rounded_full().bg(p.accent))),
             )
-            .child(self.subtle(key.hint()));
+            .when_some(
+                value
+                    .filter(|_| {
+                        matches!(
+                            key,
+                            Class
+                                | Appearance
+                                | Product
+                                | Version
+                                | Vendor
+                                | MinInterval
+                                | MaxInterval
+                                | Timeout
+                        ) && form.locked.is_none()
+                    })
+                    .and_then(|v| key.normalize(v).ok()),
+                |el, v| {
+                    let formatted = key.display(Some(&v));
+                    let units = formatted.split_once(" · ").map_or(formatted.as_str(), |(_, ms)| ms);
+                    el.child(self.data(units.to_owned()))
+                },
+            );
         let mut controls = row().flex_none().gap(px(4.)).justify_end();
         if form.locked.is_some() {
             controls = controls.child(self.subtle(key.display(value)).max_w(px(200.)).truncate());
         } else {
+            if let Some(source) = editor.counterpart(key, cx) {
+                let tip = format!("Use {} · {source}", editor.side.reverse().target());
+                controls = controls.child(
+                    self.hit(("copy", key as usize), tip.clone(), Action::Edit(Edit::Copy(key)), cx)
+                        .size(px(28.))
+                        .justify_center()
+                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+                        .child(Glyph::Copy.draw(16., p.accent)),
+                );
+            }
             match key.control() {
                 Control::Switch => controls = controls.child(self.switch(key, value, cx)),
                 Control::Choice(options) => {
@@ -325,11 +398,11 @@ impl Dashboard {
                             .h(px(29.))
                             .px(px(if compact { 6. } else { 10. }))
                             .rounded(px(6.))
+                            .role(Role::RadioButton)
+                            .aria_toggled(if active { Toggled::True } else { Toggled::False })
                             .text_size(px(13.))
                             .when(!active, |el| el.hover(|s| s.bg(p.line)))
-                            .when(active, |el| {
-                                el.bg(p.ink).text_color(p.paper).hover(|s| s.bg(p.active))
-                            })
+                            .when(active, |el| el.bg(p.tile).text_color(p.accent).shadow_sm())
                             .child(label),
                         );
                     }
@@ -344,10 +417,11 @@ impl Dashboard {
                                 .w(px(if numeric {
                                     112.
                                 } else if compact {
-                                    164.
+                                    201.
                                 } else {
                                     248.
                                 }))
+                                .when(numeric || key == DeviceAddress, |el| el.font_family("monospace"))
                                 .child(form.fields[&key].clone()),
                         )
                         .when(numeric, |el| el.child(self.stepper(key, 1, cx)));
@@ -367,12 +441,14 @@ impl Dashboard {
                             )
                             .size(px(28.))
                             .justify_center()
-                            .child(Glyph::Undo.draw(15., p.ink)),
+                            .tooltip(|_, cx| cx.new(|_| Tip("Undo edit".into())).into())
+                            .child(Glyph::Undo.draw(16., p.accent)),
                         )
                     })
                     .when(
                         !changed
                             && value.is_some()
+                            && !Setting::LOCATION.contains(&key)
                             && !Setting::TIMING.contains(&key)
                             && !Setting::HARDWARE.contains(&key),
                         |el| {
@@ -385,6 +461,7 @@ impl Dashboard {
                                 )
                                 .size(px(28.))
                                 .justify_center()
+                                .tooltip(|_, cx| cx.new(|_| Tip("Reset to default".into())).into())
                                 .child(Glyph::Close.draw(14., p.muted)),
                             )
                         },
@@ -394,32 +471,24 @@ impl Dashboard {
         let mut line = column()
             .w_full()
             .flex_none()
-            .py(px(11.))
+            .py(px(if compact { 5. } else { 7. }))
             .px(px(4.))
             .gap(px(5.))
             .border_t_1()
             .border_color(p.line);
-        if key == Bearer || (compact && matches!(key.control(), Control::Text)) {
-            line = line.child(label.flex_none()).child(controls.justify_start());
-        } else {
-            line = line.child(row().gap(px(12.)).child(label).child(controls));
-        }
-        if matches!(
-            key,
-            Class | Appearance | Product | Version | Vendor | MinInterval | MaxInterval | Timeout
-        ) && let Some(v) = value
-        {
-            line = line.child(self.data(key.display(Some(v))));
-        }
+        line = line.child(row().gap(px(8.)).min_h(px(36.)).child(label).child(controls));
         if key == Icon && form.locked.is_none() {
-            let mut icons = row().gap(px(6.));
+            let mut icons = row().justify_end().gap(px(6.)).pr(px(32.));
             for (i, (name, icon)) in Glyph::PRESETS.into_iter().enumerate() {
                 icons = icons.child(
                     self.hit(("pick-icon", i), name, Action::Edit(Edit::Choose(Icon, name)), cx)
-                        .size(px(33.))
+                        .size(px(if compact { 35. } else { 42. }))
                         .justify_center()
-                        .when(value == Some(name), |el| el.border_color(p.ink))
-                        .child(icon.draw(18., p.ink)),
+                        .tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into())
+                        .role(Role::RadioButton)
+                        .aria_toggled(if value == Some(name) { Toggled::True } else { Toggled::False })
+                        .when(value == Some(name), |el| el.border_color(p.accent).bg(p.tint))
+                        .child(self.art.hardware(icon, 30., p.accent)),
                 );
             }
             line = line.child(icons);
@@ -435,14 +504,23 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let open = form.expanded.contains(&group);
-        let icon = if open { Glyph::Minus } else { Glyph::Plus };
+        let icon = if open { Glyph::Down } else { Glyph::More };
+        let symbol = match group {
+            Group::Identity => Glyph::Tag,
+            Group::Timing => Glyph::Clock,
+            Group::Hardware => Glyph::Chip,
+            Group::Details => Glyph::Bluetooth,
+        };
         self.hit(("section", group as usize), title, Action::Edit(Edit::Expand(group)), cx)
             .w_full()
             .flex_none()
-            .h(px(46.))
+            .h(px(43.))
             .px(px(10.))
             .mt(px(5.))
-            .bg(self.palette.hover)
+            .gap(px(10.))
+            .bg(if open { self.palette.tint } else { self.palette.tile })
+            .border_color(self.palette.line)
+            .child(symbol.draw(17., self.palette.accent))
             .child(strong(title).text_size(px(14.)))
             .child(spacer())
             .child(icon.draw(15., self.palette.ink))
@@ -460,14 +538,25 @@ impl Dashboard {
             }
             let active = os == editor.side;
             let icon = if os == Direction::ToLinux { Glyph::Linux } else { Glyph::Windows };
+            let linux = os == Direction::ToLinux;
+            let ink = if !active {
+                p.muted
+            } else if linux {
+                rgb(NAVY).into()
+            } else {
+                gpui::white()
+            };
             tabs = tabs.child(
                 self.button(("edit-side", os as usize), os.target(), Action::Edit(Edit::Side(os)), cx)
                     .h(px(32.))
                     .px(px(if self.compact { 9. } else { 14. }))
                     .gap(px(7.))
                     .when(!active, |el| el.hover(|s| s.bg(p.line)))
-                    .when(active, |el| el.bg(p.ink).text_color(p.paper).hover(|s| s.bg(p.active)))
-                    .child(icon.draw(16., if active { p.paper } else { p.ink }))
+                    .role(Role::RadioButton)
+                    .aria_toggled(if active { Toggled::True } else { Toggled::False })
+                    .when(active, |el| el.bg(rgb(if linux { GOLD } else { BLUE })).shadow_sm())
+                    .text_color(ink)
+                    .child(icon.draw(16., ink))
                     .child(strong(os.target()).text_size(px(13.))),
             );
         }
@@ -475,6 +564,13 @@ impl Dashboard {
             .gap(px(12.))
             .py(px(if self.compact { 8. } else { 15. }))
             .flex_none()
+            .when(!self.compact, |el| {
+                el.child(self.art.hardware(
+                    Glyph::for_device(form.value(Icon, cx), &device.name),
+                    45.,
+                    p.accent,
+                ))
+            })
             .child(
                 column()
                     .flex_1()
@@ -485,22 +581,35 @@ impl Dashboard {
                     } else {
                         23.
                     })))
-                    .child(self.data(format!(
-                        "{} · {}",
-                        if self.queue.adding(device.id, editor.side) {
-                            "New pairing"
+                    .child(
+                        self.subtle(if self.queue.adding(device.id, editor.side) {
+                            "New pairing".to_owned()
+                        } else if !DeviceAddress.supports(editor.side, device) {
+                            device.id.address.to_string()
                         } else {
-                            device.transport.label()
-                        },
-                        device.id.address
-                    ))),
+                            device.transport.label().to_owned()
+                        })
+                        .truncate(),
+                    ),
             )
             .child(tabs);
-        let mut body = self.list("device-settings").pb(px(12.));
+        let mut body = self.focus_list(self.list("device-settings").pb(px(12.)), cx);
         if let Some(lock) = &form.locked {
             body = body.child(self.subtle(lock.clone()).pb(px(12.)));
         }
-        for key in [Alias, Name, LeName, FriendlyName, Trusted, Blocked, Wake, Bearer, LastBearer] {
+        for key in [
+            DeviceAddress,
+            AddressType,
+            Alias,
+            FriendlyName,
+            Name,
+            LeName,
+            Trusted,
+            Blocked,
+            Wake,
+            Bearer,
+            LastBearer,
+        ] {
             if key == LastBearer && form.value(Bearer, cx).is_some_and(|v| v != "last-used") {
                 continue;
             }
@@ -552,12 +661,9 @@ impl Dashboard {
                     )));
                 }
                 Group::Details => {
-                    for (name, value) in [
-                        ("Adapter".to_owned(), device.id.adapter.to_string()),
-                        ("Address".into(), device.id.address.to_string()),
-                    ]
-                    .into_iter()
-                    .chain(device.settings.facts.iter().cloned())
+                    for (name, value) in [("Adapter".to_owned(), device.id.adapter.to_string())]
+                        .into_iter()
+                        .chain(device.settings.facts.iter().cloned())
                     {
                         body = body.child(
                             row()
@@ -569,10 +675,6 @@ impl Dashboard {
                                 .child(self.data(value)),
                         );
                     }
-                    body = body.child(
-                        self.subtle("Bluetooth manages pairing keys and negotiated security.")
-                            .my(px(8.)),
-                    );
                 }
                 _ => {}
             }
@@ -609,7 +711,7 @@ impl Dashboard {
             .min_h(px(0.))
             .child(header)
             .child(body)
-            .when_some(help, |el, msg| el.child(self.subtle(msg).my(px(7.))))
+            .when_some(help, |el, msg| el.child(self.subtle(msg).text_color(p.danger).my(px(7.))))
             .child(
                 self.bottom()
                     .child(self.text_button("Cancel", Some(Glyph::Back), Action::Back, cx))

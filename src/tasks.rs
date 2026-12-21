@@ -10,6 +10,7 @@ pub(crate) struct PairRequest {
     pub source: Id,
     pub address: Address,
     pub name: Option<String>,
+    pub manual_pin: bool,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -30,12 +31,21 @@ impl Extras {
     pub fn len(&self) -> usize {
         self.pairings.len() + usize::from(self.export.is_some())
     }
+    pub(crate) fn check_addresses(&self, selection: &Selection) -> Result<()> {
+        ensure!(
+            !self.pairings.iter().any(|request| selection.moving(request.source)),
+            "Remove the pairing request before editing its address."
+        );
+        Ok(())
+    }
+
     /// No filesystem access. This also runs during desktop rendering.
     pub fn validate(&self, report: &Report, selection: &Selection) -> Result<()> {
         ensure!(self.len() > 0 || !selection.is_empty(), "Queue at least one change.");
         if !selection.is_empty() {
             report.review(selection)?;
         }
+        self.check_addresses(selection)?;
         let mut ids = BTreeSet::new();
         let mut peers = BTreeSet::new();
         for request in &self.pairings {
@@ -64,7 +74,12 @@ impl Extras {
         }
         Ok(())
     }
-    pub fn apply(&self, session: &mut Session, selection: Selection) -> Result<Outcome> {
+    pub fn apply(
+        &self,
+        session: &mut Session,
+        selection: Selection,
+        prompt: impl Fn(radio::Prompt),
+    ) -> Result<Outcome> {
         self.review(&session.report, &selection)?;
         let mut result = Outcome::default();
         if !selection.is_empty() {
@@ -99,7 +114,13 @@ impl Extras {
                 result.errors.push("Device list changed. Search again before pairing.".into());
                 continue;
             };
-            match radio::pair_selected(device.clone(), request.address, request.name.as_deref()) {
+            match radio::pair_selected(
+                device.clone(),
+                request.address,
+                request.name.as_deref(),
+                request.manual_pin,
+                &prompt,
+            ) {
                 Ok(()) => result.paired += 1,
                 Err(e) => result.errors.push(format!("{} · {e}", device.label())),
             }

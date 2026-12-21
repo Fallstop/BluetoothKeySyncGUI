@@ -18,6 +18,10 @@ impl Selection {
 
     pub fn select(&mut self, link: Link, target: Direction) -> Result<()> {
         ensure!(
+            !self.moving(link.windows) && !self.moving(link.linux),
+            "Finish the address edit before syncing this device."
+        );
+        ensure!(
             !link.moves_address() || target == Direction::ToLinux,
             "An address change can only update Linux."
         );
@@ -53,13 +57,17 @@ impl Selection {
             .collect();
     }
 
+    pub(crate) fn selectable(&self, pair: &crate::Pair, direction: Direction) -> bool {
+        pair.can_sync(direction)
+            && !self.moving(pair.windows.id)
+            && !self.moving(pair.linux.id)
+            && !self.actions.iter().any(|a| a.id == pair.windows.id || a.id == pair.linux.id)
+    }
+
     pub fn select_all(&mut self, report: &Report) {
         for pair in &report.pairs {
             let link = pair.link();
-            if pair.can_sync(self.direction)
-                && !self.links.contains(&link)
-                && !self.actions.iter().any(|a| a.id == link.windows || a.id == link.linux)
-            {
+            if self.selectable(pair, self.direction) && !self.links.contains(&link) {
                 self.links.push(link);
             }
         }
@@ -80,6 +88,7 @@ impl Selection {
 
     pub fn stage_action(&mut self, report: &Report, action: DeviceAction) -> Result<()> {
         report.action_device(action)?;
+        ensure!(!self.moving(action.id), "Finish the address edit first.");
         ensure!(!self.actions.contains(&action), "This action is already queued.");
         if action.target == Direction::ToWindows
             && let Some(reason) = &report.read_only

@@ -3,7 +3,7 @@ using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Bluetooth Key Sync")]
+[assembly: AssemblyTitle("Keyway")]
 [assembly: AssemblyDescription("Pair an accessory in Windows")]
 [assembly: AssemblyVersion("0.6.0.0")]
 
@@ -30,13 +30,17 @@ namespace KeySync {
         }
     }
 
+    // Returning null cancels the current request. The code lives only in
+    // the pairing dialog and the Windows event that requested it.
+    delegate void PinPrompt(Action<string> reply);
+
     interface IRadio : IDisposable {
         event Action<Accessory> Changed;
         event Action<string> Removed;
         event Action ScanFailed;
         void Scan();
         void Stop();
-        void Pair(string id, Action<bool, string> done);
+        void Pair(string id, PinPrompt requestPin, Action<bool, string> done);
     }
 
     static class Program {
@@ -48,7 +52,7 @@ namespace KeySync {
                 Application.Run(new PairWindow(view => new Radio(view)));
             } catch (Exception) {
                 MessageBox.Show("Open Settings → Bluetooth & devices → Add device. Pair there, then restart into Linux and keep Windows.",
-                    "Bluetooth Key Sync", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    "Keyway", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
     }

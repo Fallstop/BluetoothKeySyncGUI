@@ -69,7 +69,7 @@ impl Field {
                 self.anchor = 0;
                 self.position(self.len(), true);
             }
-            "c" | "x" if ctrl => {} // Never copy a drive credential.
+            "c" | "x" if ctrl => {} // Masked input cannot be copied or cut.
             "home" => self.position(0, shift),
             "end" => self.position(self.len(), shift),
             "left" if !shift && !selected.is_empty() => self.position(selected.start, false),
@@ -93,6 +93,10 @@ impl Field {
 
     pub(super) fn needs_grouping(&self) -> bool {
         crate::session::recovery_shape(&self.value)
+    }
+
+    pub(super) fn into_pin(self) -> Zeroizing<String> {
+        self.value
     }
 
     pub(super) fn into_secret(self) -> Zeroizing<String> {

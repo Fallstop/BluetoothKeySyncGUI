@@ -26,7 +26,8 @@ fn location(field: Setting) -> Option<(&'static str, &'static str)> {
         MaxInterval => ("ConnectionParameters", "MaxInterval"),
         Latency => ("ConnectionParameters", "Latency"),
         Timeout => ("ConnectionParameters", "Timeout"),
-        FriendlyName | LeName => return None,
+        AddressType => ("General", "AddressType"),
+        DeviceAddress | FriendlyName | LeName => return None,
     })
 }
 
@@ -37,6 +38,9 @@ pub(super) fn read(fields: &Fields<'_>, duplicate: bool) -> Settings {
             Some("Linux has duplicate device settings. Check the saved record.".into());
     }
     for field in Setting::ALL {
+        if Setting::LOCATION.contains(&field) {
+            continue;
+        }
         let Some(key) = location(field) else { continue };
         let Some(&value) = fields.get(&key) else { continue };
         let decoded = match field {
@@ -143,7 +147,14 @@ pub(in crate::engine) fn apply(
     let before = parse(info, address)?.context(BAD)?;
     let mut after = Zeroizing::new(String::with_capacity(info.len() + edits.len() * 512));
     after.push_str(info);
+    let mut random = before.random;
     for edit in edits {
+        if edit.field == DeviceAddress {
+            continue;
+        }
+        if edit.field == AddressType {
+            random = Some(edit.value.as_deref() == Some("static"));
+        }
         update(&mut after, edit)?;
     }
     for (keys, group) in [(Setting::TIMING, "ConnectionParameters"), (Setting::HARDWARE, "DeviceID")] {
@@ -160,7 +171,7 @@ pub(in crate::engine) fn apply(
             && result.classic == before.classic
             && result.le == before.le
             && result.identity == before.identity
-            && result.random == before.random
+            && result.random == random
             && result.peripheral_only == before.peripheral_only
             && result.settings.facts == before.settings.facts,
         super::super::VERIFY

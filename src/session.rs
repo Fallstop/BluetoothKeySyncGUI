@@ -103,7 +103,7 @@ pub fn run_worker(volume: bool) -> Result<()> {
     ensure!(
         geteuid().is_root()
             && env::var("PKEXEC_UID").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v > 0),
-        "Start Bluetooth Key Sync from your desktop."
+        "Start Keyway from your desktop."
     );
     let mut socket = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
     socket.set_read_timeout(Some(PendingUnlock::IDLE_TIMEOUT))?;
@@ -287,7 +287,14 @@ impl Session {
 
     pub fn sync(&mut self, selection: Selection) -> Result<Receipt> {
         self.report.review(&selection)?;
-        self.request(Request::Sync(selection))?.context(TIMEOUT)
+        let request = Request::Sync(selection);
+        // A large settings import must not send an oversized frame and lose
+        // the comparison session. Let the user remove changes and retry.
+        ensure!(
+            serde_json::to_vec(&request)?.len() <= MAX_REQUEST,
+            "Too many changes in one batch. Select fewer devices."
+        );
+        self.request(request)?.context(TIMEOUT)
     }
 
     pub fn undo(&mut self) -> Result<Receipt> {

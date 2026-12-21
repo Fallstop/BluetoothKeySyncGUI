@@ -3,13 +3,14 @@
   <id>nz.jmw.bluetooth-key-sync</id>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
-  <name>Bluetooth Key Sync</name>
+  <name>Keyway</name>
   <summary>Keep Bluetooth devices paired across Linux and Windows</summary>
   <description>
     <p>
       Use the same headphones, mouse or keyboard after switching operating
-      systems on a dual-boot PC. Choose which pairing to keep for each device,
-      update both systems together and review each change before applying it.
+      systems on a dual-boot PC. Choose a destination in a device row or drag the
+      device onto the Windows or Linux keycap. Review changes for both
+      systems together and undo the last batch from a private backup.
     </p>
   </description>
   <launchable type="desktop-id">nz.jmw.bluetooth-key-sync.desktop</launchable>
@@ -18,6 +19,7 @@
   </categories>
   <provides>
     <binary>bluetooth-key-sync</binary>
+    <mediatype>application/x-keyway+json</mediatype>
   </provides>
   <url type="homepage">https://github.com/Fallstop/BluetoothKeySyncGUI</url>
   <url type="bugtracker">https://github.com/Fallstop/BluetoothKeySyncGUI/issues</url>
@@ -28,7 +30,7 @@
   <releases>
     <release version="0.6.0" type="development" date="2026-12-19">
       <description>
-        <p>Queue pairing changes for both systems and review them together. Edit device settings before applying, including on new devices. Use the terminal client for interactive sessions, JSON output and undo.</p>
+        <p>The Keyway desktop follows your system appearance and supports reduced motion, device search and drag and drop. Queue pairing changes for both systems and review them together. Edit device preferences, correct saved addresses, and export or restore settings across both systems. Enter a PIN when an accessory requests one during pairing. Use the terminal client for interactive sessions, JSON output and undo.</p>
       </description>
     </release>
     <release version="0.5.1" type="development" date="2026-12-19">

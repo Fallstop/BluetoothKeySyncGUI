@@ -189,7 +189,7 @@ impl Backup {
                         });
                     ensure!(
                         from.adapter == to.adapter
-                            && ((from == to
+                            && ((self.journal.selection.destination(from, Direction::ToLinux)? == to
                                 && self
                                     .journal
                                     .selection

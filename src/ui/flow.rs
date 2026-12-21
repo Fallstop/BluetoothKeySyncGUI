@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Instant};
 use crate::{DeviceAction, Direction, Opening, Operation, discovery::Source};
 use gpui::{Context, PathPromptOptions, ScrollHandle, Window, prelude::*};
 
-use super::{Action, Busy, Dashboard, Page};
+use super::{Action, Busy, Dashboard, Notice, Page, config::ImportFile};
 
 #[cfg(not(test))]
 mod desktop {
@@ -19,7 +19,7 @@ mod desktop {
 
 #[cfg(test)]
 #[path = "test_desktop.rs"]
-mod desktop;
+pub(super) mod desktop;
 
 impl Dashboard {
     pub(super) fn navigate(&mut self, page: Page) {
@@ -27,7 +27,12 @@ impl Dashboard {
             self.search_id += 1;
         }
         self.unlock = None;
+        self.manual_pin = false;
         self.editor = None;
+        self.config = None;
+        if page == Page::Drives {
+            self.filter = None;
+        }
         self.page = page;
         self.hover_direction = false;
         self.page_opened = Instant::now();
@@ -39,42 +44,94 @@ impl Dashboard {
             if page == Page::Devices { self.devices_scroll.clone() } else { ScrollHandle::new() };
     }
 
+    // The same route backs the footer, Escape and the header, including
+    // release of the mounted drive and cancellation of nearby discovery.
+    fn return_to(&mut self, target: Page, protect_draft: bool, cx: &mut Context<Self>) {
+        if target == Page::Drives && self.queued() > 0 {
+            self.notice("Apply or clear your queued changes before switching drives.");
+        } else if protect_draft && self.has_unqueued_edits(cx) {
+            self.info = Some(Notice::Discard(target));
+        } else if target == Page::Drives && self.page != Page::Unlock {
+            self.close(cx);
+        } else {
+            if target == Page::Devices {
+                self.receipt = None;
+            }
+            self.navigate(target);
+        }
+    }
+
     pub(super) fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        #[cfg(test)]
+        if *desktop::SAMPLE && desktop::external(action) {
+            if self.help {
+                self.act(Action::Back, window, cx);
+            }
+            self.notice("External actions are unavailable with sample devices.");
+            cx.notify();
             return;
         }
-        let initial = (self.page, self.help);
-        self.info = None;
         match action {
-            Action::CloseWindow => {
-                window.remove_window();
+            Action::Minimize => return window.minimize_window(),
+            Action::Fold => return self.toggle_fold(window, cx),
+            Action::Zoom => return window.zoom_window(),
+            Action::Back | Action::SubmitPin if self.pin.is_some() => {
+                self.answer_pin(action == Action::SubmitPin, window, cx);
                 return;
             }
+            Action::CloseWindow if !matches!(self.pending, Some(Busy::Saving | Busy::Restoring)) => {
+                return window.remove_window();
+            }
+            _ if self.pending.is_some() => return,
+            _ => {}
+        }
+        let initial = (self.page, self.help);
+        let previous_notice =
+            if !self.help && action != Action::Help { self.info.take() } else { None };
+        match action {
+            Action::SetTheme(theme) => {
+                cx.set_global(theme);
+                cx.refresh_windows();
+            }
             Action::Help => self.help = !self.help,
+            Action::BluetoothSettings => {
+                if let Some(panel) = &self.bluetooth
+                    && panel.open().is_err()
+                {
+                    self.help = false;
+                    self.notice("Open Bluetooth settings from your desktop to reconnect.");
+                }
+            }
             Action::PauseMotion => self.motion_paused = !self.motion_paused,
+            Action::CopyBackup => {
+                if let Some(receipt) = &self.receipt {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(receipt.backup.clone()));
+                    self.info = Some(super::Notice::Saved("Backup path copied".into()));
+                }
+            }
             Action::Back if self.help => self.help = false,
-            Action::Back => match self.page {
-                Page::Devices if self.queued() > 0 => {
-                    self.notice("Apply or clear your queued changes before switching drives.")
+            Action::Back => {
+                if let Some(target) = self.parent_page(self.page) {
+                    self.return_to(target, false, cx);
+                } else {
+                    self.import_file = None;
                 }
-                Page::Devices => self.close(cx),
-                Page::Unlock => self.navigate(Page::Drives),
-                Page::Manual(row) | Page::Advanced(row) => self.navigate(Page::Detail(row)),
-                Page::Nearby(n) => self.navigate(Page::Detail(super::Row::Windows(n))),
-                Page::Undo if self.receipt.is_some() => self.navigate(Page::Complete),
-                Page::Complete if self.session.is_none() => self.close(cx),
-                Page::Complete => {
-                    self.receipt = None;
-                    self.navigate(Page::Devices);
+            }
+            Action::Breadcrumb(target) if !self.help && self.ancestors().any(|p| p == target) => {
+                self.return_to(target, true, cx);
+            }
+            Action::DiscardDraft => {
+                if let Some(Notice::Discard(target)) = previous_notice
+                    && self.ancestors().any(|p| p == target)
+                {
+                    self.return_to(target, false, cx);
                 }
-                Page::Drives => {}
-                _ => self.navigate(Page::Devices),
-            },
+            }
             Action::Choose(index) => self.chosen = Some(index),
             Action::AllowWrites => self.allow_writes = !self.allow_writes,
             Action::Browse(folder) => self.browse(folder, cx),
             Action::SubmitUnlock => self.submit_unlock(cx),
-            Action::PasteUnlock => self.paste_unlock(window, cx),
+            Action::PasteUnlock => self.paste_secret(window, cx),
             Action::ToggleUnlockFormat => self.toggle_unlock_format(window, cx),
             Action::RecoveryHelp(destination) => cx.open_url(destination.url()),
             Action::Compare => {
@@ -89,6 +146,17 @@ impl Dashboard {
                 self.notice("Apply or clear the queue before refreshing.")
             }
             Action::Refresh => self.perform(Busy::Refreshing, cx),
+            Action::FindDevice => self.find_device(window, cx),
+            Action::CloseFind => {
+                self.filter = None;
+                self.scroll.set_offset(Default::default());
+                window.focus(&self.focus, cx);
+            }
+            Action::Route(link, target) => {
+                if let Err(error) = self.queue_route(link, target) {
+                    self.notice(error);
+                }
+            }
             Action::Toggle(link) | Action::Accept(link) => {
                 if self.queue.links.contains(&link) {
                     self.queue.unselect(link);
@@ -123,6 +191,7 @@ impl Dashboard {
             Action::Stage(action) => self.stage(action),
             Action::OpenSettings(item, side) => self.open_settings(item, side, cx),
             Action::Edit(action) => self.edit_preference(action, cx),
+            Action::Config(action) => self.config_action(action, cx),
             Action::UnqueueSetting(index) => {
                 let n = self.queue.drop_setting(&self.report, index);
                 self.leave_empty_review();
@@ -133,6 +202,7 @@ impl Dashboard {
             Action::Manual(row) => self.navigate(Page::Manual(row)),
             Action::ChoosePeer(address) => self.choose_peer(address),
             Action::Pair => self.pair_nearby(),
+            Action::ManualPin => self.manual_pin = !self.manual_pin,
             Action::UnqueuePair(n) => {
                 if n < self.extras.pairings.len() {
                     self.extras.pairings.remove(n);
@@ -159,9 +229,8 @@ impl Dashboard {
             }
             Action::ReverseOne(link) if !link.moves_address() && self.report.read_only.is_none() => {
                 let target = self.target_of(link).reverse();
-                match self.queue.select(link, target) {
+                match self.queue_route(link, target) {
                     Ok(()) => {
-                        self.normalize_directions();
                         if matches!(self.page, Page::Detail(_)) {
                             self.navigate(Page::Devices);
                         }
@@ -169,13 +238,21 @@ impl Dashboard {
                     Err(e) => self.notice(e),
                 }
             }
-            Action::Switch => {
-                if self.queue.direction == Direction::ToLinux
+            Action::Switch | Action::SetTarget(_) => {
+                let target = if let Action::SetTarget(target) = action {
+                    target
+                } else {
+                    self.queue.direction.reverse()
+                };
+                if target == Direction::ToWindows
                     && let Some(reason) = &self.report.read_only
                 {
                     self.notice(reason.clone());
                 } else {
-                    self.queue.set_direction(self.queue.direction.reverse());
+                    self.queue.set_direction(target);
+                    if matches!(action, Action::SetTarget(_)) {
+                        self.motion.tap(target);
+                    }
                 }
             }
             Action::Detail(row) => self.navigate(Page::Detail(row)),
@@ -186,10 +263,9 @@ impl Dashboard {
                 self.notice("Apply or clear your queue before undoing the last batch.")
             }
             Action::Undo if self.report.undo.is_some() => self.navigate(Page::Undo),
-            Action::Devices if self.session.is_none() => self.close(cx),
             Action::Devices => {
-                self.receipt = None;
-                self.navigate(Page::Devices);
+                let target = if self.session.is_some() { Page::Devices } else { Page::Drives };
+                self.return_to(target, false, cx);
             }
             _ => {}
         }
@@ -203,7 +279,7 @@ impl Dashboard {
             if !self.help
                 && let Some(form) = &self.unlock
             {
-                form.focus_input(window, cx);
+                window.focus(&form.input.focus, cx);
             } else {
                 window.focus(&self.focus, cx);
             }
@@ -290,22 +366,37 @@ impl Dashboard {
     }
 
     pub(super) fn find(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if *desktop::SAMPLE && path.as_deref().is_some_and(|p| !ImportFile::matches(p)) {
+            self.notice("Use the sample drive to try Keyway.");
+            cx.notify();
+            return;
+        }
         self.begin(Busy::Finding);
         let previous = self.session.take();
         let load = cx.background_spawn(async move {
             // Wait for our previous mount to be released before listing drives.
             drop(previous);
-            let drives = match path {
-                Some(path) => Source::from_path(&path).map(|source| vec![source]),
-                None => desktop::list(),
+            let (drives, import) = match path {
+                Some(path) if ImportFile::matches(&path) && !path.is_dir() => {
+                    (desktop::list(), Some(ImportFile::load(&path)))
+                }
+                Some(path) => (Source::from_path(&path).map(|source| vec![source]), None),
+                None => (desktop::list(), None),
             };
-            (drives, desktop::paired_count())
+            (drives, desktop::paired_count(), import)
         });
         cx.spawn(async move |this, cx| {
-            let (drives, paired) = load.await;
+            let (drives, paired, import) = load.await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 this.paired = paired;
+                if let Some(result) = import {
+                    match result {
+                        Ok(file) => this.import_file = Some(file),
+                        Err(e) => this.notice(e),
+                    }
+                }
                 match drives {
                     Ok(items) => {
                         this.drives = items;
@@ -349,6 +440,9 @@ impl Dashboard {
                         this.devices_scroll = ScrollHandle::new();
                         this.queue.direction = Direction::ToLinux;
                         this.navigate(Page::Devices);
+                        if let Some(file) = this.import_file.take() {
+                            this.open_sheet(file.settings, None, true);
+                        }
                     }
                     Err(e) => {
                         if this.page == Page::Unlock {
@@ -368,24 +462,37 @@ impl Dashboard {
         self.begin(task);
         let selection = self.queue.clone();
         let extras = self.extras.clone();
-        let mixed = if task == Busy::Restoring {
-            self.report.undo.as_ref().is_some_and(|history| {
-                history.writes(Direction::ToLinux) && history.writes(Direction::ToWindows)
-            })
-        } else {
-            self.mixed()
-        };
-        let count = if task == Busy::Restoring {
-            self.report
-                .undo
-                .as_ref()
-                .map_or(0, |h| h.devices.len() + h.actions.len() + h.settings.len())
-        } else {
-            selection.len()
-        };
+        let (prompts, pin_requests) = async_channel::bounded::<crate::radio::Prompt>(1);
+        cx.spawn(async move |this, cx| {
+            while let Ok(prompt) = pin_requests.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.pending == Some(Busy::Saving)
+                            && prompt.active()
+                            && this.pin.as_ref().is_none_or(|form| !form.active())
+                        {
+                            this.pin = Some(super::pairing::Pin::new(prompt, cx));
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Undo runs with an empty selection. Capture its actual destinations
+        // before the worker discards the restored history.
+        let finished =
+            if task == Busy::Restoring { self.restore_targets() } else { self.saved_targets() };
         let load = cx.background_spawn(async move {
             let result = match task {
-                Busy::Saving => extras.apply(&mut session, selection).map(Some),
+                Busy::Saving => extras
+                    .apply(&mut session, selection, |prompt| {
+                        let _ = prompts.send_blocking(prompt);
+                    })
+                    .map(Some),
                 Busy::Restoring => session.undo().map(|receipt| {
                     Some(crate::tasks::Outcome { receipt: Some(receipt), ..Default::default() })
                 }),
@@ -396,24 +503,40 @@ impl Dashboard {
         cx.spawn(async move |this, cx| {
             let (session, result) = load.await;
             let _ = this.update(cx, |this, cx| {
+                this.pin = None;
                 this.pending = None;
                 this.report = session.report.clone();
                 this.session = (!session.is_closed()).then_some(session);
+                if !this.active && matches!(task, Busy::Saving | Busy::Restoring) {
+                    let body = match &result {
+                        Ok(Some(outcome))
+                            if outcome.errors.is_empty()
+                                && outcome.receipt.as_ref().is_none_or(|r| r.warning.is_none()) =>
+                        {
+                            if task == Busy::Restoring {
+                                "Pairings restored."
+                            } else {
+                                "Changes applied."
+                            }
+                        }
+                        _ => "Some changes need attention.",
+                    };
+                    // Never put names, paths, addresses or error text on the lock screen.
+                    cx.show_system_notification(gpui::SystemNotification {
+                        tag: super::APP_ID.into(),
+                        title: super::NAME.into(),
+                        body: body.into(),
+                        actions: vec![],
+                    });
+                }
                 match result {
                     Ok(Some(mut outcome)) => {
                         this.receipt = outcome.receipt.take();
                         this.outcome = outcome;
                         this.extras = Default::default();
                         this.separate.clear();
-                        this.finished_count = count;
-                        this.finished_mixed = mixed;
+                        this.finished = finished;
                         this.finished_settings = this.queue.settings.len();
-                        this.finished_target =
-                            if this.queue.writes(Direction::ToWindows) || this.outcome.exported {
-                                Direction::ToWindows
-                            } else {
-                                Direction::ToLinux
-                            };
                         this.finished_actions = std::mem::take(&mut this.queue.actions);
                         this.restored = task == Busy::Restoring;
                         this.queue.clear();
@@ -440,15 +563,27 @@ impl Dashboard {
     }
 
     pub(super) fn selectable(&self) -> impl Iterator<Item = &crate::Pair> {
-        self.report.pairs.iter().filter(|p| {
-            p.can_sync(self.queue.direction)
-                && !self.queue.actions.iter().any(|a| a.id == p.windows.id || a.id == p.linux.id)
-        })
+        self.report.pairs.iter().filter(|p| self.queue.selectable(p, self.queue.direction))
     }
 
     pub(super) fn all_selected(&self) -> bool {
         self.queue.links.iter().any(|l| !l.moves_address())
             && self.selectable().all(|p| self.queue.links.contains(&p.link()))
+    }
+
+    fn queue_route(&mut self, link: crate::Link, target: Direction) -> anyhow::Result<()> {
+        if target == Direction::ToWindows
+            && let Some(reason) = &self.report.read_only
+        {
+            anyhow::bail!("{reason}");
+        }
+        anyhow::ensure!(
+            self.report.pairs.iter().any(|pair| pair.link() == link && pair.can_sync(target)),
+            "Choose an available destination for this device."
+        );
+        self.queue.select(link, target)?;
+        self.normalize_directions();
+        Ok(())
     }
 
     fn normalize_directions(&mut self) {

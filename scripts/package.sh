@@ -26,8 +26,8 @@ mkdir -p "$artifacts"
 install -Dm755 -t "$bundle" "$APP_BIN" scripts/install.sh
 install -Dm644 -t "$bundle" LICENSE.md dist/INSTALL.txt
 install -Dm644 -t "$bundle/docs" docs/cli.md
-install -Dm644 -t "$bundle/assets/fonts" assets/fonts/OFL.txt
-install -Dm644 -t "$bundle/dist" dist/logo.svg dist/nz.jmw."$app".{desktop,metainfo.xml}
+install -Dm644 -t "$bundle/assets/fonts" assets/fonts/OFL.txt assets/fonts/SpaceGrotesk-OFL.txt
+install -Dm644 -t "$bundle/dist" dist/logo.svg dist/nz.jmw."$app".{desktop,metainfo.xml,mime.xml}
 
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(stat -c %Y "$APP_BIN")}
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \

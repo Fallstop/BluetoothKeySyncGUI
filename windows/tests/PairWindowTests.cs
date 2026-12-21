@@ -19,8 +19,10 @@ namespace KeySync {
             Changed(new Accessory("A", "Keychron K2", "02:20:30:40:50:61", "Classic", true));
             Changed(new Accessory("B", "Travel mouse", "C2:20:30:40:50:62", "Low Energy", false));
         }
-        public void Pair(string id, Action<bool, string> done) {
+        public PinPrompt prompt;
+        public void Pair(string id, PinPrompt requestPin, Action<bool, string> done) {
             Check(id == "A");
+            prompt = requestPin;
             ++attempts;
             complete = done;
         }
@@ -54,7 +56,28 @@ namespace KeySync {
                 bitmap.Save(output, System.Drawing.Imaging.ImageFormat.Png);
             }
         }
+        static void VerifyOneTimePin() {
+            int replies = 0;
+            var closed = new PinRequest();
+            closed.Dispose();
+            Check(!closed.Begin(_ => Check(false)));
+            using (var canceled = new PinRequest()) {
+                Check(canceled.Begin(value => { Check(value == null); ++replies; }));
+                canceled.Dispose();
+                canceled.Show(_ => Check(false));
+            }
+            Check(replies == 1);
+            using (var current = new PinRequest()) {
+                Check(current.Begin(value => { Check(value == "007"); ++replies; }));
+                Check(!current.Begin(_ => Check(false)));
+                current.Show(reply => { reply("007"); reply("888"); });
+                Check(!current.Begin(_ => Check(false)));
+            }
+            Check(replies == 2);
+        }
+
         [STAThread] static void Main() {
+            VerifyOneTimePin();
             Application.ThreadException += (s, e) => throw e.Exception;
             if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
                 RegistryTests.Run();
@@ -70,7 +93,9 @@ namespace KeySync {
             var scan = buttons.Single(b => b.Text == "Find devices");
             var pair = buttons.Single(b => b.Text == "Review pairing");
             if (!SystemInformation.HighContrast) {
-                Check(view.BackColor.GetBrightness() < 0.1f && view.ForeColor.GetBrightness() > 0.9f);
+                Check(view.Controls.OfType<Banner>().Single().AccessibleName == "Keyway for Windows");
+                Check(view.BackColor == Palette.Paper && view.ForeColor == Palette.Ink);
+                Check(view.ForeColor.GetBrightness() - view.BackColor.GetBrightness() > 0.8f);
                 Check(list.BackColor == view.BackColor && list.ForeColor == view.ForeColor);
                 Check(scan.BackColor == view.BackColor && scan.ForeColor == view.ForeColor);
             }
@@ -87,7 +112,8 @@ namespace KeySync {
             Check(list.Items.Count == 1 && ((Accessory)list.Items[0]).Name == "Keychron K2");
             list.SelectedIndex = 0;
             Check(pair.Enabled && fake.attempts == 0);
-            Check(pair.BackColor == view.ForeColor && pair.ForeColor == view.BackColor);
+            Check(pair.BackColor == (SystemInformation.HighContrast ? view.ForeColor : Palette.Gold));
+            Check(pair.ForeColor == view.BackColor);
             fake.Changed(new Accessory("A", "Keychron K2", "02:20:30:40:50:61", "Classic", false));
             Check(!pair.Enabled && list.Choice != null);
             fake.Changed(new Accessory("A", "Keychron K2", "02:20:30:40:50:61", "Classic", true));
@@ -118,20 +144,47 @@ namespace KeySync {
             Check(fake.attempts == 0);
             pair.PerformClick();
             pair.PerformClick();
-            Check(fake.attempts == 1 && !list.Enabled && !scan.Enabled);
+            Check(fake.attempts == 1 && !list.Enabled && !scan.Enabled && fake.prompt == null);
             fake.complete(false, "Canceled");
             Check(list.Enabled && scan.Enabled && !pair.Enabled && list.Items.Count == 0);
             scan.PerformClick();
             list.SelectedIndex = 0;
             pair.PerformClick();
             Ready(pair);
+            var manual = view.Controls.OfType<CheckBox>().Single();
+            var pin = view.Controls.OfType<TextBox>().Single();
+            Check(manual.Visible && !manual.Checked && !pin.Visible);
+            manual.Checked = true;
             pair.PerformClick();
+            Check(fake.prompt != null && !pin.Visible);
+            int replies = 0;
+            fake.prompt(value => { ++replies; Check(value == null); });
+            Check(pin.Visible && pin.UseSystemPasswordChar && !pair.Enabled && scan.Enabled);
+            scan.PerformClick();
+            Check(replies == 1 && !pin.Visible);
+            fake.complete(false, "Canceled");
+            scan.PerformClick();
+            list.SelectedIndex = 0;
+            pair.PerformClick();
+            Ready(pair);
+            Check(!manual.Checked);
+            manual.Checked = true;
+            pair.PerformClick();
+            fake.prompt(value => { ++replies; Check(value == "0038"); });
+            pin.Text = "invalid!";
+            Check(!pair.Enabled);
+            pin.Text = "0038";
+            Check(pair.Enabled);
+            Capture(view, Environment.GetEnvironmentVariable("BKS_PIN_CAPTURE"));
+            pair.PerformClick();
+            pair.PerformClick();
+            Check(replies == 2 && !pin.Visible && pin.TextLength == 0 && !pin.CanUndo);
             fake.complete(true, "Paired in Windows");
-            Check(fake.attempts == 2 && !scan.Visible && pair.Text == "Done");
+            Check(fake.attempts == 3 && !scan.Visible && pair.Text == "Done");
             pair.PerformClick();
             Application.DoEvents();
             Check(fake.disposed);
-            Console.WriteLine("Windows form passed discovery, unavailable, removal, review, cancellation, consent and completion checks.");
+            Console.WriteLine("Windows form passed discovery, removal, review, consent, PIN validation, cancellation and completion checks.");
         }
     }
 }

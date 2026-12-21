@@ -65,10 +65,11 @@ namespace KeySync {
             int unit = Math.Max(4, row.Height / 10);
             var radio = new Rectangle(row.Left + 3 * unit, row.Top + (row.Height - 4 * unit) / 2, 4 * unit, 4 * unit);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var pen = new Pen(selected ? ink : subtle, unit * 0.28f)) g.DrawEllipse(pen, radio);
+            Color indicator = selected && !contrast ? Palette.Gold : selected ? ink : subtle;
+            using (var pen = new Pen(indicator, unit * 0.28f)) g.DrawEllipse(pen, radio);
             if (selected) {
                 radio.Inflate(-unit, -unit);
-                using (var brush = new SolidBrush(ink)) g.FillEllipse(brush, radio);
+                using (var brush = new SolidBrush(indicator)) g.FillEllipse(brush, radio);
             }
             int x = row.Left + 10 * unit;
             int right = row.Right - unit * 3;

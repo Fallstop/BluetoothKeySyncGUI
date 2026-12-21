@@ -11,3 +11,5 @@ CLAUDE.md
 *.hive
 *.bak
 *.reg
+*.keyway.json
+!docs/examples/Desk.keyway.json

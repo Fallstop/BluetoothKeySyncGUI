@@ -9,10 +9,7 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 
 pub(super) fn devices(report: &Report, side: Direction) -> impl Iterator<Item = &Device> {
-    let single = if side == ToLinux { &report.linux_only } else { &report.windows_only };
-    single
-        .iter()
-        .chain(report.pairs.iter().map(move |p| if side == ToLinux { &p.linux } else { &p.windows }))
+    report.devices(side)
 }
 
 pub(super) fn resolve(report: &Report, selector: &str, side: Option<Direction>) -> Result<Id> {
@@ -138,9 +135,7 @@ impl Batch {
                 let mut any = false;
                 for pair in &report.pairs {
                     let link = pair.link();
-                    if !pair.can_sync(*target)
-                        || plan.actions.iter().any(|a| a.id == link.windows || a.id == link.linux)
-                    {
+                    if !plan.selectable(pair, *target) {
                         continue;
                     }
                     any = true;
@@ -181,13 +176,34 @@ impl Batch {
                 );
                 plan.stage_setting(device, *target, *field, value.as_deref())?;
             }
-            Pair(selector, address) => {
+            Pair(selector, address, manual_pin) => {
                 let source = resolve(report, selector, Some(ToWindows))?;
-                self.extras.pairings.push(PairRequest { source, address: *address, name: None });
+                self.extras.pairings.push(PairRequest {
+                    source,
+                    address: *address,
+                    name: None,
+                    manual_pin: *manual_pin,
+                });
             }
             Save(path) => {
                 ensure!(self.extras.export.is_none(), "Choose a single output file.");
                 self.extras.export = Some(path.clone());
+            }
+            Import(path) => {
+                let restore = crate::configuration::Configuration::load(path)?.restore(report, plan)?;
+                ensure!(
+                    restore.plan.len() > plan.len(),
+                    "No settings to restore. {} unchanged, {} unavailable.",
+                    restore.unchanged,
+                    restore.skipped.len()
+                );
+                if !restore.skipped.is_empty() {
+                    eprintln!(
+                        "Skipped {} missing, incompatible or locked records.",
+                        restore.skipped.len()
+                    );
+                }
+                *plan = restore.plan;
             }
         }
         if plan.writes(ToWindows)
